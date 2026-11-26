@@ -137,7 +137,7 @@ function expandTemplate(template, personalization) {
   return template.replace(/{{\s*(nome|idade|mensagem|conquista|presente|cidade)\s*}}/g, (_match, key) => removeControlCharacters(values[key]))
 }
 
-async function renderClip({ scene, input, audioPath, musicPath, photoPath, personalization, outputPath, tempDir, watermarkText, options, signal }) {
+async function renderClip({ scene, input, audioPath, musicPath, photoPath, personalization, outputPath, tempDir, watermarkText, watermarkSettings, options, signal }) {
   const duration = Number(scene.duration_seconds)
   const start = Number(scene.trim_start_seconds ?? 0)
   if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(start) || start < 0) {
@@ -206,12 +206,13 @@ async function renderClip({ scene, input, audioPath, musicPath, photoPath, perso
   if (watermarkText) {
     const watermarkFile = join(tempDir, `watermark-${randomUUID()}.txt`)
     await writeFile(watermarkFile, watermarkText, 'utf8')
+    const vertical = watermarkSettings?.position ?? 'top'
     filterParts.push(`[${videoLabel}]${drawTextFilter(watermarkFile, {
       fontPath: options.fontPath,
-      fontSize: 42,
+      fontSize: Math.round(boundedNumber(watermarkSettings?.fontSize, 42, 20, 120)),
       color: 'white',
       x: '(w-text_w)/2',
-      y: '100',
+      y: vertical === 'center' ? '(h-text_h)/2' : vertical === 'bottom' ? 'h-text_h-100' : '100',
     })}[vwatermark]`)
     videoLabel = 'vwatermark'
   }
@@ -279,7 +280,7 @@ export async function renderSequence({
     ffmpegPath: options.ffmpegPath || process.env.FFMPEG_PATH || 'ffmpeg',
     ffprobePath: options.ffprobePath || process.env.FFPROBE_PATH || 'ffprobe',
     fontPath: options.fontPath || process.env.WORKER_FONT_PATH || '',
-    width: Math.round(boundedNumber(options.width, 1080, 320, 1080)),
+    width: Math.round(boundedNumber(options.width, 1080, 320, 1920)),
     height: Math.round(boundedNumber(options.height, 1920, 320, 1920)),
     fps: Math.round(boundedNumber(options.fps, 30, 15, 60)),
     crf: Math.round(boundedNumber(options.crf, 23, 18, 30)),
@@ -290,6 +291,11 @@ export async function renderSequence({
   const clipPaths = []
   const totalDuration = scenes.reduce((sum, scene) => sum + Number(scene.duration_seconds), 0)
   let completedDuration = 0
+  const watermarkSettings = typeof watermark === 'object' && watermark !== null ? watermark : {}
+  const watermarkEnabled = watermark === true || watermarkSettings.enabled === true
+  const watermarkText = watermarkEnabled
+    ? (typeof watermarkSettings.text === 'string' && watermarkSettings.text.trim() ? watermarkSettings.text.trim() : 'PRÉVIA • NOEL MÁGICO')
+    : null
 
   for (let index = 0; index < scenes.length; index += 1) {
     const scene = scenes[index]
@@ -308,7 +314,8 @@ export async function renderSequence({
       personalization,
       outputPath: output,
       tempDir,
-      watermarkText: watermark ? 'PRÉVIA • NOEL MÁGICO' : null,
+      watermarkText,
+      watermarkSettings,
       options: settings,
       signal,
     })
@@ -335,9 +342,11 @@ export async function renderSequence({
     },
   })
 
+  const thumbnailWidth = settings.width >= settings.height ? 480 : 270
+  const thumbnailHeight = settings.width >= settings.height ? 270 : 480
   await runProcess(settings.ffmpegPath, [
     '-y', '-ss', '1', '-i', outputPath,
-    '-frames:v', '1', '-vf', 'scale=270:480:force_original_aspect_ratio=decrease,pad=270:480:(ow-iw)/2:(oh-ih)/2',
+    '-frames:v', '1', '-vf', `scale=${thumbnailWidth}:${thumbnailHeight}:force_original_aspect_ratio=decrease,pad=${thumbnailWidth}:${thumbnailHeight}:(ow-iw)/2:(oh-ih)/2`,
     '-q:v', '3', thumbnailPath,
   ], { timeoutMs: 60000, signal })
 

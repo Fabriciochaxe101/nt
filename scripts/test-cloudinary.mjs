@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -47,6 +48,18 @@ const files = {
   audio: join(directory, 'temporary-test.mp3'),
 }
 const uploaded = []
+const templateId = randomUUID()
+const orderId = randomUUID()
+const testCases = [
+  { category: 'character_reference', file: files.image, expectedAccess: 'private' },
+  { category: 'template_scene', file: files.video, templateId, version: 1, expectedAccess: 'private' },
+  { category: 'template_audio', file: files.audio, templateId, version: 1, expectedAccess: 'private' },
+  { category: 'template_music', file: files.audio, templateId, version: 1, expectedAccess: 'private' },
+  { category: 'order_audio', file: files.audio, orderId, expectedAccess: 'private' },
+  { category: 'template_demo', file: files.video, templateId, version: 1, expectedAccess: 'public' },
+  { category: 'order_preview', file: files.video, orderId, expectedAccess: 'private' },
+  { category: 'order_final', file: files.video, orderId, expectedAccess: 'private' },
+]
 
 let testFailure
 try {
@@ -61,18 +74,23 @@ try {
     '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'libmp3lame', files.audio,
   ], { timeoutMs: 60000 })
 
-  for (const [kind, path] of Object.entries(files)) {
+  for (const testCase of testCases) {
+    const { category, expectedAccess } = testCase
     const asset = await media.uploadFile({
-      path,
-      category: 'test',
-      metadata: { testRun: true, testKind: kind },
+      path: testCase.file,
+      category,
+      templateId: testCase.templateId,
+      version: testCase.version,
+      orderId: testCase.orderId,
+      metadata: { testRun: true, testCategory: category },
     })
     uploaded.push(asset)
     const metadata = await media.getMetadata(asset)
     assert.equal(metadata.public_id, asset.publicId)
     assert.ok(metadata.bytes > 0)
-    assert.equal(asset.accessLevel, 'private')
-    assert.equal(asset.deliveryType, 'authenticated')
+    assert.equal(asset.category, category)
+    assert.equal(asset.accessLevel, expectedAccess)
+    assert.equal(asset.deliveryType, expectedAccess === 'private' ? 'authenticated' : 'upload')
 
     const unsignedUrl = cloudinary.url(asset.publicId, {
       resource_type: asset.resourceType,
@@ -81,14 +99,19 @@ try {
       format: asset.format,
     })
     const unsignedResponse = await fetch(unsignedUrl, { method: 'GET' })
-    assert.ok([401, 403, 404].includes(unsignedResponse.status), `${kind} asset accepted unsigned delivery.`)
-    await unsignedResponse.body?.cancel()
-
-    const temporaryUrl = media.createTemporaryUrl(asset, 300)
-    const authorizedResponse = await fetch(temporaryUrl, { method: 'GET' })
-    assert.equal(authorizedResponse.status, 200, `${kind} temporary download failed.`)
-    await authorizedResponse.arrayBuffer()
-    console.log(`cloudinary-${kind}=upload,metadata,private-url,authorized-download passed`)
+    if (expectedAccess === 'private') {
+      assert.ok([401, 403, 404].includes(unsignedResponse.status), `${category} asset accepted unsigned delivery.`)
+      await unsignedResponse.body?.cancel()
+      const temporaryUrl = media.createTemporaryUrl(asset, 300)
+      const authorizedResponse = await fetch(temporaryUrl, { method: 'GET' })
+      assert.equal(authorizedResponse.status, 200, `${category} temporary download failed.`)
+      await authorizedResponse.arrayBuffer()
+      console.log(`cloudinary-${category}=upload,metadata,unsigned-denied,signed-download passed`)
+    } else {
+      assert.equal(unsignedResponse.status, 200, `${category} public delivery failed.`)
+      await unsignedResponse.arrayBuffer()
+      console.log(`cloudinary-${category}=upload,metadata,public-download passed`)
+    }
   }
 } catch (error) {
   testFailure = error

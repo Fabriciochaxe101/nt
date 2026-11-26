@@ -13,7 +13,8 @@
     "admin:hash": "node scripts/create-admin-hash.mjs",
     "test:admin-auth": "node scripts/test-admin-auth.mjs",
     "test:render": "node scripts/test-render.mjs",
-    "test:cloudinary": "node scripts/test-cloudinary.mjs"
+    "test:cloudinary": "node scripts/test-cloudinary.mjs",
+    "test:voice": "node scripts/test-voice.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",

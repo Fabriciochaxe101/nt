@@ -22,6 +22,7 @@ const adminMediaCategories = new Set([
   'template_music', 'template_demo', 'marketing', 'test',
 ])
 const customizationTypes = new Set(['fixed', 'dynamic_audio', 'dynamic_text', 'dynamic_photo', 'lip_sync'])
+const sceneKinds = new Set(['standard', 'fixed_audio', 'personalized_audio', 'photo', 'mixed'])
 const templateVariables = new Set(['nome', 'idade', 'mensagem', 'conquista', 'presente', 'cidade'])
 const platformRateLimits = new Map()
 
@@ -59,6 +60,29 @@ function validObject(value, maxBytes = 4096) {
     throw Object.assign(new Error('Objeto excede o limite.'), { statusCode: 400 })
   }
   return value
+}
+
+function validateRenderSettings(value) {
+  const settings = validObject(value, 8192)
+  const watermark = settings.watermark ?? {}
+  if (typeof watermark !== 'object' || Array.isArray(watermark)
+      || (watermark.enabled !== undefined && typeof watermark.enabled !== 'boolean')
+      || (watermark.text !== undefined && (typeof watermark.text !== 'string' || watermark.text.length > 120))
+      || (watermark.position !== undefined && !['top', 'center', 'bottom'].includes(watermark.position))
+      || (watermark.fontSize !== undefined && (!Number.isInteger(watermark.fontSize) || watermark.fontSize < 20 || watermark.fontSize > 120))) {
+    throw Object.assign(new Error('Configuração de marca-d’água inválida.'), { statusCode: 400 })
+  }
+  if (settings.aspectRatio !== undefined && !['9:16', '16:9', '1:1'].includes(settings.aspectRatio)) {
+    throw Object.assign(new Error('Proporção de vídeo inválida.'), { statusCode: 400 })
+  }
+  if (settings.outputFormat !== undefined && settings.outputFormat !== 'mp4') {
+    throw Object.assign(new Error('Formato de saída indisponível.'), { statusCode: 400 })
+  }
+  if (settings.requiredSceneCount !== undefined
+      && (!Number.isInteger(settings.requiredSceneCount) || settings.requiredSceneCount < 1 || settings.requiredSceneCount > 100)) {
+    throw Object.assign(new Error('Quantidade mínima de cenas inválida.'), { statusCode: 400 })
+  }
+  return settings
 }
 
 function visitorSession(request, response, isProduction) {
@@ -547,6 +571,258 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
     return true
   }
 
+  async function handleAdminCharacters(response) {
+    const db = await database(response)
+    if (!db) return true
+    const { data: characters, error } = await db.from('characters').select('*').order('name')
+    if (error) {
+      sendJson(response, 503, { error: 'Personagens indisponíveis.' })
+      return true
+    }
+    const ids = characters.map((character) => character.id)
+    const voiceIds = [...new Set(characters.map((character) => character.voice_id).filter(Boolean))]
+    const [referencesResult, voicesResult] = await Promise.all([
+      ids.length ? db.from('character_reference_assets').select('character_id,media_asset_id,sort_order').in('character_id', ids).order('sort_order') : { data: [], error: null },
+      voiceIds.length ? db.from('voices').select('id,name,provider,voice_id,model_id,language,status').in('id', voiceIds) : { data: [], error: null },
+    ])
+    if (referencesResult.error || voicesResult.error) {
+      sendJson(response, 503, { error: 'Referências de personagem indisponíveis.' })
+      return true
+    }
+    sendJson(response, 200, characters.map((character) => ({
+      ...character,
+      references: referencesResult.data.filter((reference) => reference.character_id === character.id),
+      voice: voicesResult.data.find((voice) => voice.id === character.voice_id) ?? null,
+    })))
+    return true
+  }
+
+  async function handleCreateCharacter(request, response) {
+    const db = await database(response)
+    if (!db) return true
+    try {
+      const body = await readJson(request)
+      const slug = cleanText(body.slug, 100, { required: true })
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw Object.assign(new Error('Slug inválido.'), { statusCode: 400 })
+      if (body.voiceId && !uuidPattern.test(body.voiceId)) throw Object.assign(new Error('Voz inválida.'), { statusCode: 400 })
+      const { data, error } = await db.from('characters').insert({
+        slug,
+        name: cleanText(body.name, 120, { required: true }),
+        description: cleanText(body.description, 2000),
+        visual_settings: validObject(body.visualSettings),
+        voice_id: body.voiceId || null,
+        status: 'draft',
+      }).select('*').single()
+      if (error) sendJson(response, error.code === '23505' ? 409 : 400, { error: 'Não foi possível criar o personagem.' })
+      else sendJson(response, 201, data)
+    } catch (error) {
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Dados inválidos.' })
+    }
+    return true
+  }
+
+  async function handleUpdateCharacter(request, response, characterId) {
+    if (!uuidPattern.test(characterId)) {
+      sendJson(response, 400, { error: 'Identificador inválido.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const { data: current } = await db.from('characters').select('*').eq('id', characterId).maybeSingle()
+    if (!current) {
+      sendJson(response, 404, { error: 'Personagem não encontrado.' })
+      return true
+    }
+    try {
+      const body = await readJson(request)
+      const update = {}
+      if (body.name !== undefined) update.name = cleanText(body.name, 120, { required: true })
+      if (body.description !== undefined) update.description = cleanText(body.description, 2000)
+      if (body.visualSettings !== undefined) update.visual_settings = validObject(body.visualSettings)
+      if (body.voiceId !== undefined) {
+        if (body.voiceId !== null && !uuidPattern.test(body.voiceId)) throw Object.assign(new Error('Voz inválida.'), { statusCode: 400 })
+        update.voice_id = body.voiceId
+      }
+      if (body.status !== undefined) {
+        if (!['draft', 'published', 'disabled'].includes(body.status)) throw Object.assign(new Error('Status inválido.'), { statusCode: 400 })
+        if (body.status === 'published') {
+          const [references, voice] = await Promise.all([
+            db.from('character_reference_assets').select('media_asset_id').eq('character_id', characterId).limit(1),
+            db.from('voices').select('id,status').eq('id', update.voice_id ?? current.voice_id).maybeSingle(),
+          ])
+          const reference = references.data?.[0]
+          const { data: referenceAsset } = reference
+            ? await db.from('media_assets').select('category,resource_type,access_level').eq('id', reference.media_asset_id).maybeSingle()
+            : { data: null }
+          if (references.error || voice.error || !referenceAsset
+              || referenceAsset.category !== 'character_reference' || referenceAsset.resource_type !== 'image'
+              || referenceAsset.access_level !== 'private' || voice.data?.status !== 'active') {
+            throw Object.assign(new Error('Personagem exige referências privadas e voz ativa.'), { statusCode: 409 })
+          }
+        }
+        update.status = body.status
+      }
+      const { data, error } = await db.from('characters').update(update).eq('id', characterId).select('*').single()
+      if (error) sendJson(response, 400, { error: 'Não foi possível atualizar o personagem.' })
+      else sendJson(response, 200, data)
+    } catch (error) {
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Dados inválidos.' })
+    }
+    return true
+  }
+
+  async function handleAddCharacterReference(request, response, characterId) {
+    if (!uuidPattern.test(characterId)) {
+      sendJson(response, 400, { error: 'Identificador inválido.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    try {
+      const body = await readJson(request)
+      if (!uuidPattern.test(body.mediaId ?? '')) throw Object.assign(new Error('Mídia inválida.'), { statusCode: 400 })
+      const { data: character } = await db.from('characters').select('id,status').eq('id', characterId).maybeSingle()
+      const { data: asset } = await db.from('media_assets').select('id,category,resource_type,access_level')
+        .eq('id', body.mediaId).maybeSingle()
+      if (!character || character.status === 'published' || !asset || asset.category !== 'character_reference'
+          || asset.resource_type !== 'image' || asset.access_level !== 'private') {
+        throw Object.assign(new Error('Use imagem privada em personagem não publicado.'), { statusCode: 409 })
+      }
+      const { data: last } = await db.from('character_reference_assets').select('sort_order')
+        .eq('character_id', characterId).order('sort_order', { ascending: false }).limit(1).maybeSingle()
+      const { error } = await db.from('character_reference_assets').insert({
+        character_id: characterId,
+        media_asset_id: body.mediaId,
+        sort_order: (last?.sort_order ?? -1) + 1,
+      })
+      if (error) sendJson(response, error.code === '23505' ? 409 : 400, { error: 'Referência não foi associada.' })
+      else sendJson(response, 201, { attached: true })
+    } catch (error) {
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Dados inválidos.' })
+    }
+    return true
+  }
+
+  async function handleAdminVoices(response) {
+    const db = await database(response)
+    if (!db) return true
+    const { data, error } = await db.from('voices').select('*').order('name')
+    if (error) sendJson(response, 503, { error: 'Vozes indisponíveis.' })
+    else sendJson(response, 200, data.map((voice) => ({ ...voice, apiKeyConfigured: Boolean(env.ELEVENLABS_API_KEY?.trim()) })))
+    return true
+  }
+
+  async function handleCreateVoice(request, response) {
+    const db = await database(response)
+    if (!db) return true
+    try {
+      const body = await readJson(request)
+      const voiceId = cleanText(body.voiceId, 120, { required: true })
+      const modelId = cleanText(body.modelId, 120, { required: true })
+      if (!/^[A-Za-z0-9_-]+$/.test(voiceId) || !/^[A-Za-z0-9_-]+$/.test(modelId)) {
+        throw Object.assign(new Error('Voice ID ou modelo inválido.'), { statusCode: 400 })
+      }
+      const numeric = (value, fallback, minimum, maximum) => {
+        const result = value === undefined ? fallback : Number(value)
+        if (!Number.isFinite(result) || result < minimum || result > maximum) {
+          throw Object.assign(new Error('Parâmetro de voz inválido.'), { statusCode: 400 })
+        }
+        return result
+      }
+      const { data, error } = await db.from('voices').insert({
+        name: cleanText(body.name, 120, { required: true }),
+        provider: 'elevenlabs',
+        voice_id: voiceId,
+        model_id: modelId,
+        language: cleanText(body.language, 24) || 'pt-BR',
+        stability: numeric(body.stability, 0.5, 0, 1),
+        similarity: numeric(body.similarity, 0.75, 0, 1),
+        speed: numeric(body.speed, 1, 0.5, 2),
+        style_settings: validObject(body.styleSettings),
+        character_limit: numeric(body.characterLimit, 500, 1, 5000),
+        status: 'draft',
+      }).select('*').single()
+      if (error) sendJson(response, error.code === '23505' ? 409 : 400, { error: 'Não foi possível cadastrar a voz.' })
+      else sendJson(response, 201, { ...data, generationEnabled: false })
+    } catch (error) {
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Dados inválidos.' })
+    }
+    return true
+  }
+
+  async function handleUpdateVoice(request, response, voiceId) {
+    if (!uuidPattern.test(voiceId)) {
+      sendJson(response, 400, { error: 'Identificador inválido.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    try {
+      const body = await readJson(request)
+      const update = {}
+      const numeric = (value, minimum, maximum) => {
+        const result = Number(value)
+        if (!Number.isFinite(result) || result < minimum || result > maximum) {
+          throw Object.assign(new Error('Parâmetro de voz inválido.'), { statusCode: 400 })
+        }
+        return result
+      }
+      if (body.name !== undefined) update.name = cleanText(body.name, 120, { required: true })
+      if (body.voiceId !== undefined) update.voice_id = cleanText(body.voiceId, 120, { required: true })
+      if (body.modelId !== undefined) update.model_id = cleanText(body.modelId, 120, { required: true })
+      if (body.language !== undefined) update.language = cleanText(body.language, 24, { required: true })
+      if (body.stability !== undefined) update.stability = numeric(body.stability, 0, 1)
+      if (body.similarity !== undefined) update.similarity = numeric(body.similarity, 0, 1)
+      if (body.speed !== undefined) update.speed = numeric(body.speed, 0.5, 2)
+      if (body.characterLimit !== undefined) update.character_limit = numeric(body.characterLimit, 1, 5000)
+      if (body.styleSettings !== undefined) update.style_settings = validObject(body.styleSettings)
+      if (body.status !== undefined) {
+        if (!['draft', 'active', 'disabled'].includes(body.status)) throw Object.assign(new Error('Status inválido.'), { statusCode: 400 })
+        update.status = body.status
+      }
+      if (update.voice_id && !/^[A-Za-z0-9_-]+$/.test(update.voice_id)) throw Object.assign(new Error('Voice ID inválido.'), { statusCode: 400 })
+      if (update.model_id && !/^[A-Za-z0-9_-]+$/.test(update.model_id)) throw Object.assign(new Error('Modelo inválido.'), { statusCode: 400 })
+      const { data, error } = await db.from('voices').update(update).eq('id', voiceId).select('*').single()
+      if (error) sendJson(response, 400, { error: 'Não foi possível atualizar a voz.' })
+      else sendJson(response, 200, { ...data, generationEnabled: false })
+    } catch (error) {
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Dados inválidos.' })
+    }
+    return true
+  }
+
+  async function handleAdminQueue(response) {
+    const db = await database(response)
+    if (!db) return true
+    const { data, error } = await db.from('generation_jobs')
+      .select('id,order_id,job_type,status,progress,current_stage,attempts,max_attempts,available_at,started_at,completed_at,error_message,created_at')
+      .order('created_at', { ascending: false }).limit(200)
+    if (error) sendJson(response, 503, { error: 'Fila indisponível.' })
+    else sendJson(response, 200, data)
+    return true
+  }
+
+  async function handleAdminCosts(response, url) {
+    const db = await database(response)
+    if (!db) return true
+    const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') || 100)))
+    const { data, error } = await db.from('generation_costs')
+      .select('id,order_id,service,model,quantity,billing_unit,estimated_cost,actual_cost,currency,metadata,created_at')
+      .order('created_at', { ascending: false }).limit(limit)
+    if (error) {
+      sendJson(response, 503, { error: 'Custos indisponíveis.' })
+      return true
+    }
+    const totals = data.reduce((result, cost) => {
+      const amount = Number(cost.actual_cost ?? cost.estimated_cost ?? 0)
+      const key = cost.currency
+      result[key] = (result[key] ?? 0) + amount
+      return result
+    }, {})
+    sendJson(response, 200, { totals, items: data })
+    return true
+  }
+
   async function handleAdminProducts(response) {
     const db = await database(response)
     if (!db) return true
@@ -756,6 +1032,90 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
     return true
   }
 
+  async function handleTemplatePreview(response, templateId) {
+    if (!uuidPattern.test(templateId)) {
+      sendJson(response, 400, { error: 'Identificador inválido.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const { data: template, error: templateError } = await db.from('templates').select('*').eq('id', templateId).maybeSingle()
+    if (templateError || !template) {
+      sendJson(response, 404, { error: 'Modelo não encontrado.' })
+      return true
+    }
+    const { data: scenes, error } = await db.from('template_scenes').select('*').eq('template_id', templateId).order('scene_order')
+    if (error || !scenes?.length) {
+      sendJson(response, 409, { error: 'Modelo ainda não tem cenas para prévia.' })
+      return true
+    }
+    try {
+      const previewScenes = []
+      for (const scene of scenes) {
+        const video = await validateTemplateAsset(db, scene.video_base_asset_id, templateId, 'template_scene')
+        if (!video || video.resource_type !== 'video' || video.access_level !== 'private') {
+          throw Object.assign(new Error('Vídeo-base privado obrigatório para prévia.'), { statusCode: 409 })
+        }
+        const sceneResult = {
+          id: scene.id,
+          name: scene.name,
+          sceneKind: scene.scene_kind,
+          durationSeconds: scene.duration_seconds,
+          videoUrl: media.createTemporaryUrl({
+            publicId: video.cloudinary_public_id,
+            resourceType: video.resource_type,
+            deliveryType: video.delivery_type,
+            accessLevel: video.access_level,
+            format: video.format,
+          }, 180),
+          dynamicTextTemplate: scene.dynamic_text_template,
+          fixedText: scene.fixed_text,
+          overlaySettings: scene.overlay_settings,
+          transitionSettings: scene.transition_settings,
+        }
+        if (scene.fixed_audio_asset_id) {
+          const audio = await validateTemplateAsset(db, scene.fixed_audio_asset_id, templateId, 'template_audio')
+          if (!audio || audio.access_level !== 'private' || audio.resource_type !== 'video') {
+            throw Object.assign(new Error('Áudio fixo privado inválido.'), { statusCode: 409 })
+          }
+          sceneResult.audioUrl = media.createTemporaryUrl({
+            publicId: audio.cloudinary_public_id,
+            resourceType: audio.resource_type,
+            deliveryType: audio.delivery_type,
+            accessLevel: audio.access_level,
+            format: audio.format,
+          }, 180)
+        }
+        const musicId = scene.audio_settings?.music_asset_id
+        if (musicId) {
+          const music = await validateTemplateAsset(db, musicId, templateId, 'template_music')
+          if (!music || music.access_level !== 'private' || music.resource_type !== 'video') {
+            throw Object.assign(new Error('Música privada inválida.'), { statusCode: 409 })
+          }
+          sceneResult.musicUrl = media.createTemporaryUrl({
+            publicId: music.cloudinary_public_id,
+            resourceType: music.resource_type,
+            deliveryType: music.delivery_type,
+            accessLevel: music.access_level,
+            format: music.format,
+          }, 180)
+        }
+        previewScenes.push(sceneResult)
+      }
+      sendJson(response, 200, {
+        template: { id: template.id, name: template.name, version: template.version, renderSettings: template.render_settings ?? {} },
+        scenes: previewScenes,
+        previewMode: 'browser_storyboard_not_final_render',
+        expiresInSeconds: 180,
+      })
+    } catch (previewError) {
+      sendJson(response, previewError.statusCode ?? 503, {
+        error: previewError.statusCode ? previewError.message : 'Prévia temporariamente indisponível.',
+      })
+    }
+    return true
+  }
+
   async function handleCreateTemplate(request, response) {
     const db = await database(response)
     if (!db) return true
@@ -775,6 +1135,7 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
         status: 'draft',
         version: 1,
         personalization_schema: validObject(body.personalizationSchema),
+        render_settings: validateRenderSettings(body.renderSettings ?? {}),
       }
       if (body.productId && !row.product_id) throw Object.assign(new Error('Produto inválido.'), { statusCode: 400 })
       const { data, error } = await db.from('templates').insert(row).select('*').single()
@@ -835,6 +1196,7 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
       if (body.coverMediaId !== undefined) update.cover_media_id = body.coverMediaId
       if (body.demoMediaId !== undefined) update.demo_media_id = body.demoMediaId
       if (body.personalizationSchema !== undefined) update.personalization_schema = validObject(body.personalizationSchema)
+      if (body.renderSettings !== undefined) update.render_settings = validateRenderSettings(body.renderSettings)
       if (body.status !== undefined) {
         if (!['draft', 'disabled'].includes(body.status)) throw Object.assign(new Error('Status inválido.'), { statusCode: 400 })
         update.status = body.status
@@ -883,14 +1245,60 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
     }
     const { data: product } = await db.from('products').select('id').eq('id', template.product_id).maybeSingle()
     const { data: scenes, error: sceneError } = await db.from('template_scenes').select('*').eq('template_id', templateId).order('scene_order')
-    if (!product || sceneError || !scenes?.length || scenes.some((scene) => scene.scene_status !== 'ready' || !scene.video_base_asset_id)) {
-      sendJson(response, 409, { error: 'Modelo exige produto publicado e cenas prontas.' })
+    const requiredSceneCount = Number(template.render_settings?.requiredSceneCount ?? 1)
+    if (!product || sceneError || !scenes?.length || !Number.isInteger(requiredSceneCount)
+        || scenes.length < requiredSceneCount
+        || scenes.some((scene) => scene.scene_status !== 'ready' || !scene.video_base_asset_id)) {
+      sendJson(response, 409, { error: 'Modelo exige produto associado, mínimo de cenas configurado e mídia obrigatória pronta.' })
       return true
     }
+    let character = null
+    if (template.character_id) {
+      const { data, error } = await db.from('characters').select('id,voice_id,status').eq('id', template.character_id).maybeSingle()
+      character = data
+      if (error || character?.status !== 'published') {
+        sendJson(response, 409, { error: 'Personagem associado precisa estar publicado com referência privada e voz ativa.' })
+        return true
+      }
+    }
+    let requiresPersonalizedVoice = false
     for (const scene of scenes) {
       const asset = await validateTemplateAsset(db, scene.video_base_asset_id, templateId, 'template_scene')
       if (!asset || asset.resource_type !== 'video' || asset.access_level !== 'private') {
         sendJson(response, 409, { error: 'Cada cena precisa de vídeo-base privado válido.' })
+        return true
+      }
+      if (scene.dynamic_text_template && !validateTextTemplate(scene.dynamic_text_template)) {
+        sendJson(response, 409, { error: 'Variáveis de texto inválidas em uma cena.' })
+        return true
+      }
+      if (scene.scene_kind === 'fixed_audio') {
+        const fixedAudio = await validateTemplateAsset(db, scene.fixed_audio_asset_id, templateId, 'template_audio')
+        if (!fixedAudio || fixedAudio.resource_type !== 'video' || fixedAudio.access_level !== 'private') {
+          sendJson(response, 409, { error: `Cena “${scene.name}” exige áudio fixo privado.` })
+          return true
+        }
+      }
+      if (scene.scene_kind === 'personalized_audio' || scene.customization_types.includes('dynamic_audio')) {
+        requiresPersonalizedVoice = true
+      }
+      const musicId = scene.audio_settings?.music_asset_id
+      if (musicId) {
+        const music = await validateTemplateAsset(db, musicId, templateId, 'template_music')
+        if (!music || music.resource_type !== 'video' || music.access_level !== 'private') {
+          sendJson(response, 409, { error: `Cena “${scene.name}” usa música inválida.` })
+          return true
+        }
+      }
+    }
+    if (requiresPersonalizedVoice) {
+      let voiceId = template.voice_id
+      if (!voiceId && character) voiceId = character.voice_id
+      const { data: voice } = voiceId
+        ? await db.from('voices').select('id,status').eq('id', voiceId).maybeSingle()
+        : { data: null }
+      if (!voice || voice.status !== 'active') {
+        sendJson(response, 409, { error: 'Cenas personalizadas exigem voz ativa associada.' })
         return true
       }
     }
@@ -922,9 +1330,10 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
       const trimStart = Number(body.trimStartSeconds ?? 0)
       const trimEnd = body.trimEndSeconds === null || body.trimEndSeconds === undefined ? null : Number(body.trimEndSeconds)
       const types = Array.isArray(body.customizationTypes) ? body.customizationTypes : ['fixed']
+      const sceneKind = body.sceneKind ?? (types.includes('dynamic_audio') ? 'personalized_audio' : 'standard')
       if (!Number.isFinite(duration) || duration <= 0 || duration > 3600 || !Number.isFinite(trimStart) || trimStart < 0
           || (trimEnd !== null && (!Number.isFinite(trimEnd) || trimEnd <= trimStart))
-          || !types.length || types.some((type) => !customizationTypes.has(type))) {
+          || !types.length || types.some((type) => !customizationTypes.has(type)) || !sceneKinds.has(sceneKind)) {
         throw Object.assign(new Error('Cena inválida.'), { statusCode: 400 })
       }
       const video = await validateTemplateAsset(db, body.videoBaseAssetId, templateId, 'template_scene')
@@ -937,6 +1346,7 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
         template_id: templateId,
         scene_order: (lastScene?.scene_order ?? -1) + 1,
         name,
+        scene_kind: sceneKind,
         duration_seconds: duration,
         trim_start_seconds: trimStart,
         trim_end_seconds: trimEnd,
@@ -1038,6 +1448,10 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
         }
         update.customization_types = body.customizationTypes
       }
+      if (body.sceneKind !== undefined) {
+        if (!sceneKinds.has(body.sceneKind)) throw Object.assign(new Error('Tipo de cena inválido.'), { statusCode: 400 })
+        update.scene_kind = body.sceneKind
+      }
       const videoId = body.videoBaseAssetId === undefined ? current.video_base_asset_id : body.videoBaseAssetId
       if (videoId !== null) {
         const video = await validateTemplateAsset(db, videoId, current.template_id, 'template_scene')
@@ -1116,11 +1530,12 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
     let upload
     let cloudAsset
     try {
-      upload = await parseMultipartFile(request, Number(env.MEDIA_MAX_UPLOAD_BYTES ?? 262144000), ['category', 'templateId', 'version'])
+      upload = await parseMultipartFile(request, Number(env.MEDIA_MAX_UPLOAD_BYTES ?? 262144000), ['category', 'templateId', 'version', 'characterId'])
       const category = upload.fields.category
       if (!adminMediaCategories.has(category)) throw Object.assign(new Error('Categoria não permitida.'), { statusCode: 400 })
       const templateId = upload.fields.templateId || null
       const version = upload.fields.version ? Number(upload.fields.version) : null
+      const characterId = upload.fields.characterId || null
       if (templateMediaCategories.has(category)) {
         if (!templateId || !uuidPattern.test(templateId) || !Number.isInteger(version) || version < 1) {
           throw Object.assign(new Error('Modelo e versão são obrigatórios.'), { statusCode: 400 })
@@ -1128,6 +1543,15 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
         const { data: template } = await db.from('templates').select('id,status,version').eq('id', templateId).maybeSingle()
         if (!template || template.status === 'published' || template.version !== version) {
           throw Object.assign(new Error('Carregue arquivos em versão rascunho.'), { statusCode: 409 })
+        }
+      }
+      if (category === 'character_reference') {
+        if (!characterId || !uuidPattern.test(characterId)) {
+          throw Object.assign(new Error('Personagem é obrigatório para referências.'), { statusCode: 400 })
+        }
+        const { data: character } = await db.from('characters').select('id,status').eq('id', characterId).maybeSingle()
+        if (!character || character.status === 'published') {
+          throw Object.assign(new Error('Referências exigem personagem ainda não publicado.'), { statusCode: 409 })
         }
       }
       cloudAsset = await media.uploadFile({
@@ -1153,6 +1577,21 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
           await db.from('media_assets').delete().eq('id', data.id)
           await media.deleteAsset(cloudAsset)
           sendJson(response, 503, { error: 'Associação da mídia ao modelo falhou.' })
+          return true
+        }
+      }
+      if (characterId) {
+        const { data: lastReference } = await db.from('character_reference_assets').select('sort_order')
+          .eq('character_id', characterId).order('sort_order', { ascending: false }).limit(1).maybeSingle()
+        const { error: referenceError } = await db.from('character_reference_assets').insert({
+          character_id: characterId,
+          media_asset_id: data.id,
+          sort_order: (lastReference?.sort_order ?? -1) + 1,
+        })
+        if (referenceError) {
+          await db.from('media_assets').delete().eq('id', data.id)
+          await media.deleteAsset(cloudAsset)
+          sendJson(response, 503, { error: 'Referência não foi associada ao personagem.' })
           return true
         }
       }
@@ -1246,6 +1685,18 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
       }
       if (pathname === '/api/admin/platform/dashboard' && request.method === 'GET') return handleAdminDashboard(response)
       if (pathname === '/api/admin/platform/products' && request.method === 'GET') return handleAdminProducts(response)
+      if (pathname === '/api/admin/platform/characters' && request.method === 'GET') return handleAdminCharacters(response)
+      if (pathname === '/api/admin/platform/characters' && request.method === 'POST') {
+        if (!requireOrigin(request, response)) return true
+        return handleCreateCharacter(request, response)
+      }
+      if (pathname === '/api/admin/platform/voices' && request.method === 'GET') return handleAdminVoices(response)
+      if (pathname === '/api/admin/platform/voices' && request.method === 'POST') {
+        if (!requireOrigin(request, response)) return true
+        return handleCreateVoice(request, response)
+      }
+      if (pathname === '/api/admin/platform/queue' && request.method === 'GET') return handleAdminQueue(response)
+      if (pathname === '/api/admin/platform/costs' && request.method === 'GET') return handleAdminCosts(response, url)
       if (pathname === '/api/admin/platform/settings' && request.method === 'GET') return handleSettings(request, response, 'GET')
       if (pathname === '/api/admin/platform/settings' && request.method === 'PATCH') {
         if (!requireOrigin(request, response)) return true
@@ -1269,6 +1720,21 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
         if (!requireOrigin(request, response)) return true
         return handleUpdateProduct(request, response, productMatch[1])
       }
+      const characterReferencesMatch = pathname.match(/^\/api\/admin\/platform\/characters\/([0-9a-f-]+)\/references$/i)
+      if (characterReferencesMatch && request.method === 'POST') {
+        if (!requireOrigin(request, response)) return true
+        return handleAddCharacterReference(request, response, characterReferencesMatch[1])
+      }
+      const characterMatch = pathname.match(/^\/api\/admin\/platform\/characters\/([0-9a-f-]+)$/i)
+      if (characterMatch && request.method === 'PATCH') {
+        if (!requireOrigin(request, response)) return true
+        return handleUpdateCharacter(request, response, characterMatch[1])
+      }
+      const voiceMatch = pathname.match(/^\/api\/admin\/platform\/voices\/([0-9a-f-]+)$/i)
+      if (voiceMatch && request.method === 'PATCH') {
+        if (!requireOrigin(request, response)) return true
+        return handleUpdateVoice(request, response, voiceMatch[1])
+      }
       const mediaMatch = pathname.match(/^\/api\/admin\/platform\/media\/([0-9a-f-]+)$/i)
       if (mediaMatch && request.method === 'GET') return handleAdminMediaMetadata(response, mediaMatch[1])
       const duplicateMatch = pathname.match(/^\/api\/admin\/platform\/templates\/([0-9a-f-]+)\/duplicate$/i)
@@ -1280,6 +1746,10 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
       if (publishMatch && request.method === 'POST') {
         if (!requireOrigin(request, response)) return true
         return handlePublishTemplate(response, publishMatch[1])
+      }
+      const templatePreviewMatch = pathname.match(/^\/api\/admin\/platform\/templates\/([0-9a-f-]+)\/preview$/i)
+      if (templatePreviewMatch && request.method === 'GET') {
+        return handleTemplatePreview(response, templatePreviewMatch[1])
       }
       const scenesMatch = pathname.match(/^\/api\/admin\/platform\/templates\/([0-9a-f-]+)\/scenes$/i)
       if (scenesMatch && request.method === 'POST') {

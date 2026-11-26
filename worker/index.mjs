@@ -163,7 +163,7 @@ async function loadJobData(job) {
     'personalizations', 'order_id,child_name,age,message,achievements,interests,additional_information,photo_media_id,chosen_settings',
     job.order_id,
   )
-  const { data: template } = await db.from('templates').select('id,slug,version,status,aspect_ratio')
+  const { data: template } = await db.from('templates').select('id,slug,version,status,aspect_ratio,render_settings')
     .eq('id', order.template_id).eq('version', order.template_version).maybeSingle()
   if (!template) throw new Error('Order template version is unavailable.')
   const { data: scenes, error: scenesError } = await db.from('template_scenes').select('*')
@@ -278,6 +278,13 @@ async function processJob(job) {
 
     const outputPath = join(workingDirectory, `result-${randomUUID()}.mp4`)
     const thumbnailPath = join(workingDirectory, `thumbnail-${randomUUID()}.jpg`)
+    const aspectRatio = template.render_settings?.aspectRatio ?? template.aspect_ratio ?? '9:16'
+    const dimensions = aspectRatio === '16:9' ? { width: 1920, height: 1080 }
+      : aspectRatio === '1:1' ? { width: 1080, height: 1080 }
+        : { width: 1080, height: 1920 }
+    const watermark = job.job_type === 'preview'
+      ? { ...(template.render_settings?.watermark ?? {}), enabled: true }
+      : false
     await reportProgress(24, 'rendering')
     const renderResult = await renderSequence({
       scenes: scenes.map((scene) => scene.customization_types.includes('dynamic_audio')
@@ -288,10 +295,9 @@ async function processJob(job) {
       outputPath,
       thumbnailPath,
       tempDir: workingDirectory,
-      watermark: job.job_type === 'preview',
+      watermark,
       options: {
-        width: 1080,
-        height: 1920,
+        ...dimensions,
         fps: Number(process.env.WORKER_FPS ?? 30),
         timeoutMs: Number(process.env.WORKER_RENDER_TIMEOUT_MS ?? 900000),
       },

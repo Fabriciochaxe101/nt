@@ -1,14 +1,15 @@
-import { useEffect, useState, type ComponentType, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useState, type ComponentType, type FormEvent } from 'react'
 import {
-  Activity, ArrowLeft, ArrowRight, ArrowUpRight, CircleDollarSign, Clock3, Cog,
-  CreditCard, LayoutDashboard, LockKeyhole, Package, Settings, ShieldAlert,
-  ShoppingBag, Users, type LucideProps,
+  Activity, ArrowLeft, ArrowRight, ArrowUpRight, Clapperboard, CircleDollarSign,
+  Clock3, Cog, CreditCard, HardDrive, LayoutDashboard, LockKeyhole, Mic2, Package,
+  Settings, ShieldAlert, ShoppingBag, Users, type LucideProps,
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { formatPrice, products } from '../data/products'
 
-type AdminSection = 'overview' | 'orders' | 'catalog' | 'customers' | 'tracking' | 'production' | 'payments' | 'settings'
+type AdminSection = 'overview' | 'orders' | 'catalog' | 'customers' | 'tracking' | 'production' | 'payments' | 'settings' | 'characters' | 'voices' | 'media' | 'templates' | 'costs'
 type AdminIcon = ComponentType<LucideProps>
+const AdminStudio = lazy(() => import('./AdminStudio').then((module) => ({ default: module.AdminStudio })))
 type PlatformStatus = {
   supabase: { configured: boolean; publishableConfigured?: boolean; keysHaveExpectedRoles?: boolean; projectMatches: boolean | null }
   cloudinary: boolean
@@ -30,11 +31,16 @@ type DashboardMetrics = {
 
 const navigation: { id: AdminSection; label: string; icon: AdminIcon }[] = [
   { id: 'overview', label: 'Visão geral', icon: LayoutDashboard },
-  { id: 'orders', label: 'Pedidos', icon: ShoppingBag },
   { id: 'catalog', label: 'Produtos e preços', icon: Package },
+  { id: 'characters', label: 'Personagens', icon: Users },
+  { id: 'voices', label: 'Vozes', icon: Mic2 },
+  { id: 'media', label: 'Biblioteca de mídia', icon: HardDrive },
+  { id: 'templates', label: 'Modelos e cenas', icon: Clapperboard },
+  { id: 'production', label: 'Fila de produção', icon: Cog },
+  { id: 'orders', label: 'Pedidos', icon: ShoppingBag },
+  { id: 'costs', label: 'Custos', icon: CircleDollarSign },
   { id: 'customers', label: 'Clientes', icon: Users },
   { id: 'tracking', label: 'Rastreamento', icon: Activity },
-  { id: 'production', label: 'Produção', icon: Cog },
   { id: 'payments', label: 'Pagamentos', icon: CreditCard },
   { id: 'settings', label: 'Configurações', icon: Settings },
 ]
@@ -43,6 +49,11 @@ const pageTitles: Record<AdminSection, string> = {
   overview: 'Visão geral',
   orders: 'Pedidos',
   catalog: 'Produtos e preços',
+  characters: 'Personagens',
+  voices: 'Voz oficial',
+  media: 'Biblioteca de mídia',
+  templates: 'Modelos e cenas',
+  costs: 'Custos de produção',
   customers: 'Clientes',
   tracking: 'Rastreamento',
   production: 'Fila de produção',
@@ -181,10 +192,12 @@ function AdminDashboard({ email, onLogout }: { email: string; onLogout: () => vo
         <div className="admin-security-alert" role="status"><ShieldAlert size={21} /><div><b>APIs administrativas usam sessão server-side; checkout e geração seguem bloqueados.</b><p>{integrationMessage}</p></div></div>
         {section === 'overview' && <OverviewSection onOpen={setSection} metrics={metrics} />}
         {section === 'catalog' && <CatalogSection />}
-        {section === 'orders' && <EmptySection icon={ShoppingBag} title="Lista visual de pedidos pendente" copy="A API privada de pedidos está preparada; esta tabela aguarda conexão validada ao Supabase." />}
+        {['orders', 'characters', 'voices', 'media', 'templates', 'production', 'costs'].includes(section)
+          && <Suspense fallback={<div className="admin-loading"><span className="loading-spinner" /> Carregando área administrativa…</div>}>
+            <AdminStudio section={section as 'orders' | 'characters' | 'voices' | 'media' | 'templates' | 'production' | 'costs'} />
+          </Suspense>}
         {section === 'customers' && <EmptySection icon={Users} title="Dados de clientes indisponíveis" copy="Esta versão não coleta nem armazena e-mails, perfis ou dados de crianças. Acesso administrativo dependerá de permissões e registro de auditoria." />}
         {section === 'tracking' && <TrackingSection />}
-        {section === 'production' && <EmptySection icon={Cog} title="Worker aguarda conexão Supabase" copy="Worker FFmpeg separado, fila PostgreSQL e retentativas estão implementados; execução real depende das credenciais corretas e de templates publicados." />}
         {section === 'payments' && <PaymentsSection />}
         {section === 'settings' && <SettingsSection status={platform} />}
         <footer className="admin-footer"><span>NOEL MÁGICO · PAINEL EM DESENVOLVIMENTO</span><span>{metrics ? 'Métricas agregadas reais' : 'Métricas indisponíveis'}</span></footer>
