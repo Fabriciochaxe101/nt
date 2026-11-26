@@ -1,0 +1,1314 @@
+import { randomBytes, randomUUID, createHash } from 'node:crypto'
+import { createWriteStream } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pipeline } from 'node:stream/promises'
+import Busboy from 'busboy'
+import { createMediaService } from './media.mjs'
+import { getSupabaseClient, getSupabaseConfigurationStatus } from './supabase.mjs'
+import { ElevenLabsProvider } from './voice.mjs'
+
+const visitorCookie = 'noel_visitor_session'
+const visitorMaxAgeSeconds = 60 * 60 * 24 * 30
+const consentVersionDefault = '2026-11-v1'
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const publicIdPattern = /^[0-9a-f]{32}$/i
+const templateMediaCategories = new Set([
+  'template_cover', 'template_scene', 'template_audio', 'template_music', 'template_demo',
+])
+const adminMediaCategories = new Set([
+  'character_reference', 'template_cover', 'template_scene', 'template_audio',
+  'template_music', 'template_demo', 'marketing', 'test',
+])
+const customizationTypes = new Set(['fixed', 'dynamic_audio', 'dynamic_text', 'dynamic_photo', 'lip_sync'])
+const templateVariables = new Set(['nome', 'idade', 'mensagem', 'conquista', 'presente', 'cidade'])
+const platformRateLimits = new Map()
+
+function parseCookies(request) {
+  return Object.fromEntries((request.headers.cookie ?? '').split(';').map((part) => {
+    const separator = part.indexOf('=')
+    if (separator < 0) return ['', '']
+    return [part.slice(0, separator).trim(), part.slice(separator + 1).trim()]
+  }).filter(([name]) => name))
+}
+
+function cleanText(value, maxLength, { required = false } = {}) {
+  if (value === undefined || value === null) {
+    if (required) throw Object.assign(new Error('Campo obrigatório.'), { statusCode: 400 })
+    return ''
+  }
+  if (typeof value !== 'string') throw Object.assign(new Error('Campo inválido.'), { statusCode: 400 })
+  const cleaned = [...value].filter((character) => {
+    const code = character.codePointAt(0)
+    return !(code <= 8 || code === 11 || code === 12 || (code >= 14 && code <= 31) || code === 127)
+  }).join('').trim()
+  if ((required && !cleaned) || cleaned.length > maxLength) {
+    throw Object.assign(new Error('Campo inválido.'), { statusCode: 400 })
+  }
+  return cleaned
+}
+
+function validObject(value, maxBytes = 4096) {
+  if (value === undefined || value === null) return {}
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw Object.assign(new Error('Objeto inválido.'), { statusCode: 400 })
+  }
+  const entries = Object.entries(value)
+  if (entries.length > 20 || Buffer.byteLength(JSON.stringify(value), 'utf8') > maxBytes) {
+    throw Object.assign(new Error('Objeto excede o limite.'), { statusCode: 400 })
+  }
+  return value
+}
+
+function visitorSession(request, response, isProduction) {
+  const token = parseCookies(request)[visitorCookie]
+  if (token && /^[a-f0-9]{64}$/i.test(token)) return token.toLowerCase()
+  const nextToken = randomBytes(32).toString('hex')
+  response.setHeader('Set-Cookie', `${visitorCookie}=${nextToken}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${visitorMaxAgeSeconds}${isProduction ? '; Secure' : ''}`)
+  return nextToken
+}
+
+function hashSession(token) {
+  return createHash('sha256').update(token).digest('hex')
+}
+
+function allowRateLimit(key, limit, windowMs) {
+  const now = Date.now()
+  const recent = (platformRateLimits.get(key) ?? []).filter((timestamp) => timestamp > now - windowMs)
+  if (recent.length >= limit) {
+    platformRateLimits.set(key, recent)
+    return false
+  }
+  recent.push(now)
+  platformRateLimits.set(key, recent)
+  if (platformRateLimits.size > 10000) {
+    for (const [candidate, timestamps] of platformRateLimits) {
+      if (!timestamps.length || timestamps[timestamps.length - 1] <= now - 24 * 60 * 60 * 1000) platformRateLimits.delete(candidate)
+      if (platformRateLimits.size <= 8000) break
+    }
+  }
+  return true
+}
+
+function sendRedirect(response, location) {
+  response.writeHead(302, {
+    'Cache-Control': 'no-store',
+    Location: location,
+    'X-Content-Type-Options': 'nosniff',
+  })
+  response.end()
+}
+
+function responseError(error) {
+  const message = error?.message ?? ''
+  if (/generation_disabled|checkout_disabled/.test(message)) {
+    return [503, 'Geração e checkout ainda não estão habilitados.']
+  }
+  if (/budget_reached/.test(message)) return [429, 'Limite de geração atingido. Tente novamente mais tarde.']
+  if (/visitor_daily_generation_limit/.test(message)) return [429, 'Limite diário de geração atingido.']
+  if (/product_not_available|template_not_available|template_has_no_ready_scenes/.test(message)) {
+    return [409, 'Produto ou modelo não está disponível.']
+  }
+  if (/invalid_|too_long|required/.test(message)) return [400, 'Dados inválidos ou incompletos.']
+  return [503, 'Serviço temporariamente indisponível.']
+}
+
+async function parseMultipartFile(request, maxBytes, allowedFields) {
+  const directory = await mkdtemp(join(tmpdir(), 'noel-magico-upload-'))
+  const filePath = join(directory, randomUUID())
+  let fileCount = 0
+  let parserError
+  const fields = {}
+  const tasks = []
+
+  try {
+    const parsed = await new Promise((resolve, reject) => {
+      let parser
+      try {
+        parser = Busboy({
+          headers: request.headers,
+          limits: { fileSize: maxBytes, files: 1, fields: allowedFields.length, fieldSize: 4096 },
+        })
+      } catch {
+        reject(Object.assign(new Error('Multipart inválido.'), { statusCode: 415 }))
+        return
+      }
+
+      parser.on('file', (fieldName, stream) => {
+        fileCount += 1
+        if (fileCount !== 1 || fieldName !== 'file') {
+          parserError ??= Object.assign(new Error('Arquivo inválido.'), { statusCode: 400 })
+          stream.resume()
+          return
+        }
+        stream.once('limit', () => {
+          parserError ??= Object.assign(new Error('Arquivo excede o limite.'), { statusCode: 413 })
+        })
+        tasks.push(pipeline(stream, createWriteStream(filePath, { flags: 'wx' })).catch((error) => {
+          parserError ??= error
+        }))
+      })
+
+      parser.on('field', (name, value, info) => {
+        if (!allowedFields.includes(name) || info.valueTruncated) {
+          parserError ??= Object.assign(new Error('Campo multipart inválido.'), { statusCode: 400 })
+          return
+        }
+        fields[name] = value
+      })
+      parser.on('filesLimit', () => {
+        parserError ??= Object.assign(new Error('Um arquivo por envio.'), { statusCode: 400 })
+      })
+      parser.on('fieldsLimit', () => {
+        parserError ??= Object.assign(new Error('Muitos campos.'), { statusCode: 400 })
+      })
+      parser.on('error', (error) => { parserError ??= error })
+      request.on('error', (error) => { parserError ??= error })
+      parser.on('finish', async () => {
+        await Promise.all(tasks)
+        if (parserError) reject(parserError)
+        else if (fileCount !== 1) reject(Object.assign(new Error('Arquivo obrigatório.'), { statusCode: 400 }))
+        else resolve({ fields, filePath, directory })
+      })
+      request.pipe(parser)
+    })
+    return { ...parsed, cleanup: () => rm(directory, { recursive: true, force: true }) }
+  } catch (error) {
+    await Promise.allSettled(tasks)
+    await rm(directory, { recursive: true, force: true })
+    throw error
+  }
+}
+
+function mediaInsertRecord(asset, extras = {}) {
+  return {
+    cloudinary_public_id: asset.publicId,
+    cloudinary_asset_id: asset.assetId,
+    resource_type: asset.resourceType,
+    delivery_type: asset.deliveryType,
+    access_level: asset.accessLevel,
+    format: asset.format,
+    size_bytes: asset.sizeBytes,
+    width: asset.width,
+    height: asset.height,
+    duration_seconds: asset.durationSeconds,
+    cloudinary_version: asset.version,
+    category: asset.category,
+    order_id: extras.orderId ?? null,
+    template_id: extras.templateId ?? null,
+    owner_session_hash: extras.ownerSessionHash ?? null,
+    expires_at: extras.expiresAt ?? null,
+    metadata: asset.metadata,
+  }
+}
+
+function validateTextTemplate(value) {
+  if (typeof value !== 'string' || value.length > 1000) return false
+  const placeholders = [...value.matchAll(/{{\s*([a-z]+)\s*}}/g)].map((match) => match[1])
+  const stripped = value.replace(/{{\s*[a-z]+\s*}}/g, '')
+  return !/[{}]/.test(stripped) && placeholders.every((key) => templateVariables.has(key))
+}
+
+export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdminSession, isProduction, env = process.env }) {
+  const media = createMediaService(env)
+  const voice = new ElevenLabsProvider(env)
+
+  function requireAdmin(request, response) {
+    if (getAdminSession(request)) return true
+    sendJson(response, 401, { error: 'Autenticação administrativa necessária.' })
+    return false
+  }
+
+  function requireOrigin(request, response) {
+    if (verifyOrigin(request)) return true
+    sendJson(response, 403, { error: 'Origem não autorizada.' })
+    return false
+  }
+
+  async function database(response) {
+    try {
+      return getSupabaseClient(env)
+    } catch {
+      sendJson(response, 503, { error: 'Banco de dados indisponível ou credenciais incompatíveis.' })
+      return null
+    }
+  }
+
+  async function getMediaRecord(db, id) {
+    const { data, error } = await db.from('media_assets')
+      .select('id,cloudinary_public_id,resource_type,delivery_type,access_level,format,category,order_id,template_id')
+      .eq('id', id).maybeSingle()
+    if (error) throw error
+    return data
+  }
+
+  async function validateTemplateAsset(db, assetId, templateId, category) {
+    if (!assetId) return null
+    if (!uuidPattern.test(assetId)) throw Object.assign(new Error('invalid_asset_id'), { statusCode: 400 })
+    const asset = await getMediaRecord(db, assetId)
+    let linkedToTemplate = asset?.template_id === templateId
+    if (asset && !linkedToTemplate) {
+      const { data: link, error } = await db.from('template_media_assets').select('media_asset_id')
+        .eq('template_id', templateId).eq('media_asset_id', assetId).maybeSingle()
+      if (error) throw error
+      linkedToTemplate = Boolean(link)
+    }
+    if (!asset || !linkedToTemplate || asset.category !== category) {
+      throw Object.assign(new Error('invalid_template_asset'), { statusCode: 400 })
+    }
+    return asset
+  }
+
+  async function handleCatalog(response) {
+    const db = await database(response)
+    if (!db) return true
+    const [productsResult, templatesResult] = await Promise.all([
+      db.from('products').select('id,slug,name,short_name,description,category,details,product_type,price_cents,promotional_price_cents,cover_media_id,cover_image_url')
+        .eq('status', 'published').order('name'),
+      db.from('templates').select('id,slug,name,description,category,product_id,cover_media_id,demo_media_id,duration_seconds,aspect_ratio,version,personalization_schema')
+        .eq('status', 'published').order('name'),
+    ])
+    if (productsResult.error || templatesResult.error) {
+      sendJson(response, 503, { error: 'Catálogo indisponível.' })
+      return true
+    }
+
+    const mediaIds = [...new Set([
+      ...productsResult.data.map((item) => item.cover_media_id),
+      ...templatesResult.data.flatMap((item) => [item.cover_media_id, item.demo_media_id]),
+    ].filter(Boolean))]
+    const urls = new Map()
+    if (mediaIds.length && media.isConfigured) {
+      const { data, error } = await db.from('media_assets')
+        .select('id,cloudinary_public_id,resource_type,delivery_type,access_level,format')
+        .in('id', mediaIds).eq('access_level', 'public')
+      if (error) {
+        sendJson(response, 503, { error: 'Mídia do catálogo indisponível.' })
+        return true
+      }
+      for (const asset of data) {
+        try { urls.set(asset.id, media.createPublicUrl({ ...asset, publicId: asset.cloudinary_public_id, resourceType: asset.resource_type, deliveryType: asset.delivery_type, accessLevel: asset.access_level })) } catch {}
+      }
+    }
+
+    sendJson(response, 200, {
+      products: productsResult.data.map((item) => ({ ...item, cover_url: urls.get(item.cover_media_id) ?? item.cover_image_url })),
+      templates: templatesResult.data.map((item) => ({
+        ...item,
+        cover_url: urls.get(item.cover_media_id) ?? null,
+        demo_url: urls.get(item.demo_media_id) ?? null,
+      })),
+    })
+    return true
+  }
+
+  async function handleCreateOrder(request, response) {
+    if (!requireOrigin(request, response)) return true
+    const db = await database(response)
+    if (!db) return true
+    const visitor = visitorSession(request, response, isProduction)
+    const ip = request.socket.remoteAddress ?? 'unknown'
+    if (!allowRateLimit(`order-session:${hashSession(visitor)}`, 5, 24 * 60 * 60 * 1000)
+        || !allowRateLimit(`order-ip:${ip}`, 20, 60 * 60 * 1000)) {
+      sendJson(response, 429, { error: 'Limite de pedidos atingido. Tente novamente mais tarde.' })
+      return true
+    }
+    try {
+      const body = await readJson(request)
+      if (body.parentalConsent !== true) throw Object.assign(new Error('parental_consent_required'), { statusCode: 400 })
+      if (!uuidPattern.test(body.productId ?? '') || !uuidPattern.test(body.templateId ?? '')) {
+        throw Object.assign(new Error('invalid_catalog_selection'), { statusCode: 400 })
+      }
+      if (!/^[A-Za-z0-9:_-]{8,200}$/.test(body.idempotencyKey ?? '')) {
+        throw Object.assign(new Error('invalid_idempotency_key'), { statusCode: 400 })
+      }
+      const childName = cleanText(body.childName, 80, { required: true })
+      const age = body.age === '' || body.age === null || body.age === undefined ? null : Number(body.age)
+      if (age !== null && (!Number.isInteger(age) || age < 0 || age > 18)) {
+        throw Object.assign(new Error('invalid_age'), { statusCode: 400 })
+      }
+      const additional = validObject(body.additionalInformation, 2048)
+      const safeAdditional = {}
+      for (const [key, value] of Object.entries(additional)) {
+        if (!/^[A-Za-z0-9_-]{1,40}$/.test(key) || typeof value !== 'string' || value.length > 200) {
+          throw Object.assign(new Error('invalid_additional_information'), { statusCode: 400 })
+        }
+        safeAdditional[key] = cleanText(value, 200)
+      }
+      const photoId = body.photoMediaId || null
+      if (photoId && !uuidPattern.test(photoId)) throw Object.assign(new Error('invalid_photo_asset'), { statusCode: 400 })
+
+      const { data, error } = await db.rpc('create_visitor_order', {
+        p_session_hash: hashSession(visitor),
+        p_idempotency_key: body.idempotencyKey,
+        p_product_id: body.productId,
+        p_template_id: body.templateId,
+        p_child_name: childName,
+        p_age: age,
+        p_message: cleanText(body.message, 1000),
+        p_achievements: cleanText(body.achievements, 1000),
+        p_interests: cleanText(body.interests, 1000),
+        p_additional_information: safeAdditional,
+        p_photo_media_id: photoId,
+        p_consent_text_version: env.PARENTAL_CONSENT_TEXT_VERSION || consentVersionDefault,
+      })
+      if (error) {
+        const [status, message] = responseError(error)
+        sendJson(response, status, { error: message })
+        return true
+      }
+      sendJson(response, 202, {
+        orderId: data.public_id,
+        status: 'queued',
+        replayed: data.replayed,
+      })
+    } catch (error) {
+      const status = error.statusCode ?? 400
+      sendJson(response, status, { error: error.statusCode ? error.message : 'Requisição inválida.' })
+    }
+    return true
+  }
+
+  async function handleVisitorPhoto(request, response) {
+    if (!requireOrigin(request, response)) return true
+    const db = await database(response)
+    if (!db) return true
+    const visitor = visitorSession(request, response, isProduction)
+    const ip = request.socket.remoteAddress ?? 'unknown'
+    if (!allowRateLimit(`photo-session:${hashSession(visitor)}`, 5, 60 * 60 * 1000)
+        || !allowRateLimit(`photo-ip:${ip}`, 20, 60 * 60 * 1000)) {
+      sendJson(response, 429, { error: 'Limite de uploads atingido. Tente novamente mais tarde.' })
+      return true
+    }
+    let upload
+    let asset
+    try {
+      upload = await parseMultipartFile(request, 10 * 1024 * 1024, [])
+      asset = await media.uploadFile({ path: upload.filePath, category: 'order_photo', orderId: randomUUID() })
+      const { data: ttlSetting } = await db.from('app_settings').select('value')
+        .eq('setting_key', 'photo_staging_ttl_minutes').maybeSingle()
+      const ttlMinutes = Math.max(5, Math.min(1440, Number(ttlSetting?.value ?? 60)))
+      const expiresAt = new Date(Date.now() + ttlMinutes * 60 * 1000).toISOString()
+      const { data, error } = await db.from('media_assets').insert(mediaInsertRecord(asset, {
+        ownerSessionHash: hashSession(visitor),
+        expiresAt,
+      })).select('id,width,height,size_bytes').single()
+      if (error) {
+        await media.deleteAsset({ ...asset, accessLevel: asset.accessLevel })
+        sendJson(response, 503, { error: 'Upload temporariamente indisponível.' })
+        return true
+      }
+      sendJson(response, 201, { photoId: data.id, width: data.width, height: data.height, sizeBytes: data.size_bytes })
+    } catch (error) {
+      if (asset) {
+        try { await media.deleteAsset(asset) } catch {}
+      }
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Arquivo não aceito.' })
+    } finally {
+      if (upload) await upload.cleanup()
+    }
+    return true
+  }
+
+  async function handleOrderStatus(request, response, publicId) {
+    if (!publicIdPattern.test(publicId)) {
+      sendJson(response, 404, { error: 'Pedido não encontrado.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const visitor = parseCookies(request)[visitorCookie]
+    if (!visitor || !/^[a-f0-9]{64}$/i.test(visitor)) {
+      sendJson(response, 404, { error: 'Pedido não encontrado.' })
+      return true
+    }
+    const { data: order, error } = await db.from('orders')
+      .select('id,public_id,production_status,payment_status,expires_at')
+      .eq('public_id', publicId.toLowerCase())
+      .eq('visitor_session_hash', hashSession(visitor.toLowerCase()))
+      .maybeSingle()
+    if (error || !order) {
+      sendJson(response, 404, { error: 'Pedido não encontrado.' })
+      return true
+    }
+    const { data: jobs } = await db.from('generation_jobs')
+      .select('status,progress,current_stage,job_type')
+      .eq('order_id', order.id).order('created_at', { ascending: false }).limit(3)
+    sendJson(response, 200, {
+      orderId: order.public_id,
+      productionStatus: order.production_status,
+      paymentStatus: order.payment_status,
+      expiresAt: order.expires_at,
+      jobs: jobs ?? [],
+    })
+    return true
+  }
+
+  async function handleDownload(request, response, publicId) {
+    if (!publicIdPattern.test(publicId)) {
+      sendJson(response, 404, { error: 'Arquivo não encontrado.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const visitor = parseCookies(request)[visitorCookie]
+    if (!visitor || !/^[a-f0-9]{64}$/i.test(visitor)) {
+      sendJson(response, 404, { error: 'Arquivo não encontrado.' })
+      return true
+    }
+    const { data: order, error } = await db.from('orders')
+      .select('id,production_status,payment_status')
+      .eq('public_id', publicId.toLowerCase())
+      .eq('visitor_session_hash', hashSession(visitor.toLowerCase()))
+      .maybeSingle()
+    if (error || !order) {
+      sendJson(response, 404, { error: 'Arquivo não encontrado.' })
+      return true
+    }
+    if (order.payment_status !== 'paid' || order.production_status !== 'completed') {
+      sendJson(response, 403, { error: 'Download disponível após confirmação do pagamento.' })
+      return true
+    }
+    const { data: finalAsset, error: assetError } = await db.from('media_assets')
+      .select('cloudinary_public_id,resource_type,delivery_type,access_level,format')
+      .eq('order_id', order.id).eq('category', 'order_final').eq('access_level', 'private').maybeSingle()
+    if (assetError || !finalAsset) {
+      sendJson(response, 404, { error: 'Arquivo final não encontrado.' })
+      return true
+    }
+    try {
+      const downloadUrl = media.createTemporaryUrl({
+        publicId: finalAsset.cloudinary_public_id,
+        resourceType: finalAsset.resource_type,
+        deliveryType: finalAsset.delivery_type,
+        accessLevel: finalAsset.access_level,
+        format: finalAsset.format,
+      }, 120, true)
+      sendRedirect(response, downloadUrl)
+    } catch {
+      sendJson(response, 503, { error: 'Download temporariamente indisponível.' })
+    }
+    return true
+  }
+
+  async function handlePreview(request, response, publicId) {
+    if (!publicIdPattern.test(publicId)) {
+      sendJson(response, 404, { error: 'Prévia não encontrada.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const visitor = parseCookies(request)[visitorCookie]
+    if (!visitor || !/^[a-f0-9]{64}$/i.test(visitor)) {
+      sendJson(response, 404, { error: 'Prévia não encontrada.' })
+      return true
+    }
+    const { data: order, error } = await db.from('orders').select('id,production_status')
+      .eq('public_id', publicId.toLowerCase())
+      .eq('visitor_session_hash', hashSession(visitor.toLowerCase()))
+      .maybeSingle()
+    if (error || !order) {
+      sendJson(response, 404, { error: 'Prévia não encontrada.' })
+      return true
+    }
+    if (!['preview_ready', 'paid', 'completed'].includes(order.production_status)) {
+      sendJson(response, 409, { error: 'Prévia ainda está sendo produzida.' })
+      return true
+    }
+    const { data: preview, error: previewError } = await db.from('media_assets')
+      .select('cloudinary_public_id,resource_type,delivery_type,access_level,format')
+      .eq('order_id', order.id).eq('category', 'order_preview').eq('access_level', 'private').maybeSingle()
+    if (previewError || !preview) {
+      sendJson(response, 404, { error: 'Prévia não encontrada.' })
+      return true
+    }
+    try {
+      const previewUrl = media.createTemporaryUrl({
+        publicId: preview.cloudinary_public_id,
+        resourceType: preview.resource_type,
+        deliveryType: preview.delivery_type,
+        accessLevel: preview.access_level,
+        format: preview.format,
+      }, 300)
+      sendRedirect(response, previewUrl)
+    } catch {
+      sendJson(response, 503, { error: 'Prévia temporariamente indisponível.' })
+    }
+    return true
+  }
+
+  async function handleAdminDashboard(response) {
+    const db = await database(response)
+    if (!db) return true
+    const { data, error } = await db.rpc('admin_dashboard_metrics')
+    if (error) sendJson(response, 503, { error: 'Métricas indisponíveis.' })
+    else sendJson(response, 200, data)
+    return true
+  }
+
+  async function handleAdminProducts(response) {
+    const db = await database(response)
+    if (!db) return true
+    const { data, error } = await db.from('products').select('*').order('name')
+    if (error) sendJson(response, 503, { error: 'Produtos indisponíveis.' })
+    else sendJson(response, 200, data)
+    return true
+  }
+
+  async function handleUpdateProduct(request, response, productId) {
+    if (!uuidPattern.test(productId)) {
+      sendJson(response, 400, { error: 'Identificador inválido.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const { data: current } = await db.from('products').select('*').eq('id', productId).maybeSingle()
+    if (!current) {
+      sendJson(response, 404, { error: 'Produto não encontrado.' })
+      return true
+    }
+    try {
+      const body = await readJson(request)
+      const update = {}
+      if (body.name !== undefined) update.name = cleanText(body.name, 160, { required: true })
+      if (body.shortName !== undefined) update.short_name = cleanText(body.shortName, 120, { required: true })
+      if (body.description !== undefined) update.description = cleanText(body.description, 2000)
+      if (body.category !== undefined) update.category = cleanText(body.category, 80)
+      if (body.details !== undefined) {
+        if (!Array.isArray(body.details) || body.details.length > 20
+            || body.details.some((detail) => typeof detail !== 'string' || detail.length > 300)) {
+          throw Object.assign(new Error('Detalhes inválidos.'), { statusCode: 400 })
+        }
+        update.details = body.details.map((detail) => cleanText(detail, 300))
+      }
+      if (body.priceCents !== undefined) {
+        if (!Number.isSafeInteger(body.priceCents) || body.priceCents < 0) throw Object.assign(new Error('Preço inválido.'), { statusCode: 400 })
+        update.price_cents = body.priceCents
+      }
+      if (body.promotionalPriceCents !== undefined) {
+        if (body.promotionalPriceCents !== null
+            && (!Number.isSafeInteger(body.promotionalPriceCents) || body.promotionalPriceCents < 0)) {
+          throw Object.assign(new Error('Preço promocional inválido.'), { statusCode: 400 })
+        }
+        update.promotional_price_cents = body.promotionalPriceCents
+      }
+      const targetPrice = update.price_cents ?? current.price_cents
+      const promoPrice = update.promotional_price_cents === undefined ? current.promotional_price_cents : update.promotional_price_cents
+      if (promoPrice !== null && promoPrice > targetPrice) throw Object.assign(new Error('Preço promocional acima do preço.'), { statusCode: 400 })
+      if (body.coverMediaId !== undefined) {
+        if (body.coverMediaId !== null && !uuidPattern.test(body.coverMediaId)) throw Object.assign(new Error('Capa inválida.'), { statusCode: 400 })
+        if (body.coverMediaId) {
+          const { data: cover } = await db.from('media_assets').select('id,category,access_level,resource_type')
+            .eq('id', body.coverMediaId).maybeSingle()
+          if (!cover || !['template_cover', 'marketing'].includes(cover.category)
+              || cover.access_level !== 'public' || cover.resource_type !== 'image') {
+            throw Object.assign(new Error('Capa pública inválida.'), { statusCode: 400 })
+          }
+        }
+        update.cover_media_id = body.coverMediaId
+      }
+      if (body.personalizationSchema !== undefined) update.personalization_schema = validObject(body.personalizationSchema)
+      if (body.funnelMode !== undefined) {
+        if (!['full_preview_before_payment', 'partial_preview_before_payment', 'demo_then_generate', 'personalized_audio_demo'].includes(body.funnelMode)) {
+          throw Object.assign(new Error('Modo de funil inválido.'), { statusCode: 400 })
+        }
+        update.funnel_mode = body.funnelMode
+      }
+      if (body.status !== undefined) {
+        if (!['draft', 'published', 'archived'].includes(body.status)) throw Object.assign(new Error('Status inválido.'), { statusCode: 400 })
+        if (body.status === 'published') {
+          if (current.product_type !== 'video') throw Object.assign(new Error('Este formato ainda não possui processamento ativo.'), { statusCode: 409 })
+          const { data: template } = await db.from('templates').select('id')
+            .eq('product_id', productId).eq('status', 'published').limit(1).maybeSingle()
+          if (!template) throw Object.assign(new Error('Publique modelo pronto antes do produto.'), { statusCode: 409 })
+        }
+        update.status = body.status
+      }
+      const { data, error } = await db.from('products').update(update).eq('id', productId).select('*').single()
+      if (error) sendJson(response, 400, { error: 'Não foi possível atualizar o produto.' })
+      else sendJson(response, 200, data)
+    } catch (error) {
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Dados inválidos.' })
+    }
+    return true
+  }
+
+  async function handleAdminMediaList(response, url) {
+    const db = await database(response)
+    if (!db) return true
+    let query = db.from('media_assets').select('id,category,resource_type,delivery_type,access_level,format,size_bytes,width,height,duration_seconds,order_id,template_id,created_at')
+      .order('created_at', { ascending: false }).limit(100)
+    const category = url.searchParams.get('category')
+    if (category) {
+      if (!new Set([...adminMediaCategories, 'order_photo', 'order_audio', 'order_preview', 'order_thumbnail', 'order_final']).has(category)) {
+        sendJson(response, 400, { error: 'Filtro inválido.' })
+        return true
+      }
+      query = query.eq('category', category)
+    }
+    const type = url.searchParams.get('type')
+    if (type) {
+      if (!['image', 'video', 'raw'].includes(type)) {
+        sendJson(response, 400, { error: 'Filtro inválido.' })
+        return true
+      }
+      query = query.eq('resource_type', type)
+    }
+    const { data, error } = await query
+    if (error) sendJson(response, 503, { error: 'Biblioteca indisponível.' })
+    else sendJson(response, 200, data)
+    return true
+  }
+
+  async function handleAdminOrders(response, url) {
+    const db = await database(response)
+    if (!db) return true
+    let query = db.from('orders').select('id,public_id,product_id,template_id,template_version,amount_cents,production_status,payment_status,expires_at,created_at')
+      .order('created_at', { ascending: false }).limit(100)
+    const productionStatus = url.searchParams.get('productionStatus')
+    if (productionStatus) {
+      if (!['draft', 'queued', 'processing', 'preview_ready', 'paid', 'completed', 'failed', 'cancelled', 'expired'].includes(productionStatus)) {
+        sendJson(response, 400, { error: 'Filtro inválido.' })
+        return true
+      }
+      query = query.eq('production_status', productionStatus)
+    }
+    const { data, error } = await query
+    if (error) sendJson(response, 503, { error: 'Pedidos indisponíveis.' })
+    else sendJson(response, 200, data)
+    return true
+  }
+
+  async function handleSettings(request, response, method) {
+    const db = await database(response)
+    if (!db) return true
+    if (method === 'GET') {
+      const { data, error } = await db.from('app_settings').select('setting_key,value,is_public,updated_at').order('setting_key')
+      if (error) sendJson(response, 503, { error: 'Configurações indisponíveis.' })
+      else sendJson(response, 200, data)
+      return true
+    }
+
+    try {
+      const body = await readJson(request)
+      const allowedNumbers = {
+        daily_budget_cents: [0, 100000000],
+        monthly_budget_cents: [0, 1000000000],
+        daily_generations_per_visitor: [1, 20],
+        preview_generation_estimate_usd: [0, 10000],
+        preview_ttl_hours: [1, 168],
+        unpaid_output_ttl_hours: [1, 720],
+        paid_media_retention_days: [1, 3650],
+        photo_staging_ttl_minutes: [5, 1440],
+      }
+      const updates = []
+      for (const [key, value] of Object.entries(body)) {
+        if (key === 'generation_enabled' || key === 'checkout_enabled') {
+          if (value !== false) throw Object.assign(new Error(`${key} cannot be enabled before integrations are validated.`), { statusCode: 409 })
+          updates.push([key, false])
+          continue
+        }
+        if (key === 'maintenance_mode') {
+          if (typeof value !== 'boolean') throw Object.assign(new Error('Valor de manutenção inválido.'), { statusCode: 400 })
+          updates.push([key, value])
+          continue
+        }
+        const limits = allowedNumbers[key]
+        if (!limits || typeof value !== 'number' || !Number.isFinite(value) || value < limits[0] || value > limits[1]) {
+          throw Object.assign(new Error('Configuração inválida.'), { statusCode: 400 })
+        }
+        updates.push([key, value])
+      }
+      if (!updates.length) throw Object.assign(new Error('Nenhuma configuração válida.'), { statusCode: 400 })
+      const results = await Promise.all(updates.map(([setting_key, value]) => db.from('app_settings')
+        .update({ value, updated_at: new Date().toISOString() }).eq('setting_key', setting_key)))
+      if (results.some((result) => result.error)) sendJson(response, 503, { error: 'Configurações não foram salvas.' })
+      else sendJson(response, 200, { updated: updates.map(([key]) => key) })
+    } catch (error) {
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Dados inválidos.' })
+    }
+    return true
+  }
+
+  async function handleAdminTemplates(response) {
+    const db = await database(response)
+    if (!db) return true
+    const { data: templates, error } = await db.from('templates').select('*').order('slug').order('version', { ascending: false })
+    if (error) {
+      sendJson(response, 503, { error: 'Modelos indisponíveis.' })
+      return true
+    }
+    const ids = templates.map((template) => template.id)
+    let scenes = []
+    if (ids.length) {
+      const result = await db.from('template_scenes').select('*').in('template_id', ids).order('scene_order')
+      if (result.error) {
+        sendJson(response, 503, { error: 'Cenas indisponíveis.' })
+        return true
+      }
+      scenes = result.data
+    }
+    sendJson(response, 200, templates.map((template) => ({
+      ...template,
+      scenes: scenes.filter((scene) => scene.template_id === template.id),
+    })))
+    return true
+  }
+
+  async function handleCreateTemplate(request, response) {
+    const db = await database(response)
+    if (!db) return true
+    try {
+      const body = await readJson(request)
+      const slug = cleanText(body.slug, 100, { required: true })
+      const name = cleanText(body.name, 160, { required: true })
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw Object.assign(new Error('Slug inválido.'), { statusCode: 400 })
+      const row = {
+        slug,
+        name,
+        description: cleanText(body.description, 2000),
+        category: cleanText(body.category, 80) || 'seasonal',
+        product_id: body.productId && uuidPattern.test(body.productId) ? body.productId : null,
+        character_id: body.characterId && uuidPattern.test(body.characterId) ? body.characterId : null,
+        voice_id: body.voiceId && uuidPattern.test(body.voiceId) ? body.voiceId : null,
+        status: 'draft',
+        version: 1,
+        personalization_schema: validObject(body.personalizationSchema),
+      }
+      if (body.productId && !row.product_id) throw Object.assign(new Error('Produto inválido.'), { statusCode: 400 })
+      const { data, error } = await db.from('templates').insert(row).select('*').single()
+      if (error) {
+        sendJson(response, error.code === '23505' ? 409 : 400, { error: 'Não foi possível criar o modelo.' })
+      } else sendJson(response, 201, data)
+    } catch (error) {
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Dados inválidos.' })
+    }
+    return true
+  }
+
+  async function handleDuplicateTemplate(response, templateId) {
+    if (!uuidPattern.test(templateId)) {
+      sendJson(response, 400, { error: 'Identificador inválido.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const { data, error } = await db.rpc('duplicate_template_version', { p_template_id: templateId })
+    if (error) sendJson(response, 409, { error: 'Não foi possível duplicar o modelo.' })
+    else sendJson(response, 201, data)
+    return true
+  }
+
+  async function handleUpdateTemplate(request, response, templateId) {
+    if (!uuidPattern.test(templateId)) {
+      sendJson(response, 400, { error: 'Identificador inválido.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const { data: current, error: currentError } = await db.from('templates').select('*').eq('id', templateId).maybeSingle()
+    if (currentError || !current) {
+      sendJson(response, 404, { error: 'Modelo não encontrado.' })
+      return true
+    }
+    try {
+      const body = await readJson(request)
+      if (current.status === 'published') {
+        if (body.status !== 'disabled' || Object.keys(body).some((key) => key !== 'status')) {
+          sendJson(response, 409, { error: 'Duplique modelo publicado para criar uma nova versão.' })
+          return true
+        }
+        const { data, error } = await db.from('templates').update({ status: 'disabled' })
+          .eq('id', templateId).select('*').single()
+        if (error) sendJson(response, 503, { error: 'Modelo não foi desativado.' })
+        else sendJson(response, 200, data)
+        return true
+      }
+      const update = {}
+      if (body.name !== undefined) update.name = cleanText(body.name, 160, { required: true })
+      if (body.description !== undefined) update.description = cleanText(body.description, 2000)
+      if (body.category !== undefined) update.category = cleanText(body.category, 80, { required: true })
+      if (body.productId !== undefined) update.product_id = body.productId === null ? null : body.productId
+      if (body.characterId !== undefined) update.character_id = body.characterId === null ? null : body.characterId
+      if (body.voiceId !== undefined) update.voice_id = body.voiceId === null ? null : body.voiceId
+      if (body.coverMediaId !== undefined) update.cover_media_id = body.coverMediaId
+      if (body.demoMediaId !== undefined) update.demo_media_id = body.demoMediaId
+      if (body.personalizationSchema !== undefined) update.personalization_schema = validObject(body.personalizationSchema)
+      if (body.status !== undefined) {
+        if (!['draft', 'disabled'].includes(body.status)) throw Object.assign(new Error('Status inválido.'), { statusCode: 400 })
+        update.status = body.status
+      }
+      for (const key of ['product_id', 'character_id', 'voice_id', 'cover_media_id', 'demo_media_id']) {
+        if (update[key] !== undefined && update[key] !== null && !uuidPattern.test(update[key])) {
+          throw Object.assign(new Error('Referência inválida.'), { statusCode: 400 })
+        }
+      }
+      if (update.cover_media_id) {
+        const cover = await validateTemplateAsset(db, update.cover_media_id, templateId, 'template_cover')
+        if (cover.access_level !== 'public' || cover.resource_type !== 'image') {
+          throw Object.assign(new Error('Capa inválida.'), { statusCode: 400 })
+        }
+      }
+      if (update.demo_media_id) {
+        const demo = await validateTemplateAsset(db, update.demo_media_id, templateId, 'template_demo')
+        if (demo.access_level !== 'public' || demo.resource_type !== 'video') {
+          throw Object.assign(new Error('Demonstração inválida.'), { statusCode: 400 })
+        }
+      }
+      const { data, error } = await db.from('templates').update(update).eq('id', templateId).select('*').single()
+      if (error) sendJson(response, 400, { error: 'Não foi possível atualizar o modelo.' })
+      else sendJson(response, 200, data)
+    } catch (error) {
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Dados inválidos.' })
+    }
+    return true
+  }
+
+  async function handlePublishTemplate(response, templateId) {
+    if (!uuidPattern.test(templateId)) {
+      sendJson(response, 400, { error: 'Identificador inválido.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const { data: template, error: templateError } = await db.from('templates').select('*').eq('id', templateId).maybeSingle()
+    if (templateError || !template) {
+      sendJson(response, 404, { error: 'Modelo não encontrado.' })
+      return true
+    }
+    if (!template.product_id) {
+      sendJson(response, 409, { error: 'Associe produto antes de publicar.' })
+      return true
+    }
+    const { data: product } = await db.from('products').select('id').eq('id', template.product_id).maybeSingle()
+    const { data: scenes, error: sceneError } = await db.from('template_scenes').select('*').eq('template_id', templateId).order('scene_order')
+    if (!product || sceneError || !scenes?.length || scenes.some((scene) => scene.scene_status !== 'ready' || !scene.video_base_asset_id)) {
+      sendJson(response, 409, { error: 'Modelo exige produto publicado e cenas prontas.' })
+      return true
+    }
+    for (const scene of scenes) {
+      const asset = await validateTemplateAsset(db, scene.video_base_asset_id, templateId, 'template_scene')
+      if (!asset || asset.resource_type !== 'video' || asset.access_level !== 'private') {
+        sendJson(response, 409, { error: 'Cada cena precisa de vídeo-base privado válido.' })
+        return true
+      }
+    }
+    const totalDuration = scenes.reduce((sum, scene) => sum + Number(scene.duration_seconds), 0)
+    const { data, error } = await db.from('templates').update({
+      status: 'published', duration_seconds: totalDuration,
+    }).eq('id', templateId).select('*').single()
+    if (error) sendJson(response, 503, { error: 'Publicação não concluída.' })
+    else sendJson(response, 200, data)
+    return true
+  }
+
+  async function handleCreateScene(request, response, templateId) {
+    if (!uuidPattern.test(templateId)) {
+      sendJson(response, 400, { error: 'Identificador inválido.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const { data: template } = await db.from('templates').select('id,status').eq('id', templateId).maybeSingle()
+    if (!template || template.status === 'published') {
+      sendJson(response, template ? 409 : 404, { error: 'Modelo não pode ser editado.' })
+      return true
+    }
+    try {
+      const body = await readJson(request)
+      const name = cleanText(body.name, 120, { required: true })
+      const duration = Number(body.durationSeconds)
+      const trimStart = Number(body.trimStartSeconds ?? 0)
+      const trimEnd = body.trimEndSeconds === null || body.trimEndSeconds === undefined ? null : Number(body.trimEndSeconds)
+      const types = Array.isArray(body.customizationTypes) ? body.customizationTypes : ['fixed']
+      if (!Number.isFinite(duration) || duration <= 0 || duration > 3600 || !Number.isFinite(trimStart) || trimStart < 0
+          || (trimEnd !== null && (!Number.isFinite(trimEnd) || trimEnd <= trimStart))
+          || !types.length || types.some((type) => !customizationTypes.has(type))) {
+        throw Object.assign(new Error('Cena inválida.'), { statusCode: 400 })
+      }
+      const video = await validateTemplateAsset(db, body.videoBaseAssetId, templateId, 'template_scene')
+      const audio = await validateTemplateAsset(db, body.fixedAudioAssetId, templateId,
+        ['template_audio', 'template_music'].includes(body.audioCategory) ? body.audioCategory : 'template_audio')
+      const sceneStatus = body.sceneStatus === 'ready' && video?.resource_type === 'video' ? 'ready' : 'draft'
+      const { data: lastScene } = await db.from('template_scenes').select('scene_order').eq('template_id', templateId)
+        .order('scene_order', { ascending: false }).limit(1).maybeSingle()
+      const row = {
+        template_id: templateId,
+        scene_order: (lastScene?.scene_order ?? -1) + 1,
+        name,
+        duration_seconds: duration,
+        trim_start_seconds: trimStart,
+        trim_end_seconds: trimEnd,
+        customization_types: types,
+        video_base_asset_id: video?.id ?? null,
+        fixed_text: body.fixedText === undefined ? null : cleanText(body.fixedText, 2000),
+        dynamic_text_template: body.dynamicTextTemplate === undefined ? null : cleanText(body.dynamicTextTemplate, 1000),
+        fixed_audio_asset_id: audio?.id ?? null,
+        audio_settings: validObject(body.audioSettings),
+        overlay_settings: validObject(body.overlaySettings),
+        transition_settings: validObject(body.transitionSettings),
+        scene_status: sceneStatus,
+      }
+      if (row.dynamic_text_template && !validateTextTemplate(row.dynamic_text_template)) {
+        throw Object.assign(new Error('Template de texto inválido.'), { statusCode: 400 })
+      }
+      const { data, error } = await db.from('template_scenes').insert(row).select('*').single()
+      if (error) sendJson(response, 400, { error: 'Não foi possível criar a cena.' })
+      else sendJson(response, 201, data)
+    } catch (error) {
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Dados inválidos.' })
+    }
+    return true
+  }
+
+  async function handleReorderScenes(request, response, templateId) {
+    if (!uuidPattern.test(templateId)) {
+      sendJson(response, 400, { error: 'Identificador inválido.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const { data: template } = await db.from('templates').select('status').eq('id', templateId).maybeSingle()
+    if (!template || template.status === 'published') {
+      sendJson(response, template ? 409 : 404, { error: 'Modelo não pode ser editado.' })
+      return true
+    }
+    try {
+      const body = await readJson(request)
+      if (!Array.isArray(body.sceneIds) || body.sceneIds.length > 100
+          || body.sceneIds.some((id) => !uuidPattern.test(id))) {
+        throw Object.assign(new Error('Ordem de cenas inválida.'), { statusCode: 400 })
+      }
+      const { error } = await db.rpc('reorder_template_scenes', {
+        p_template_id: templateId,
+        p_scene_ids: body.sceneIds,
+      })
+      if (error) sendJson(response, 409, { error: 'Ordem não foi alterada.' })
+      else sendJson(response, 204, {})
+    } catch (error) {
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Dados inválidos.' })
+    }
+    return true
+  }
+
+  async function handleUpdateScene(request, response, sceneId) {
+    if (!uuidPattern.test(sceneId)) {
+      sendJson(response, 400, { error: 'Identificador inválido.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const { data: current } = await db.from('template_scenes').select('*').eq('id', sceneId).maybeSingle()
+    if (!current) {
+      sendJson(response, 404, { error: 'Cena não encontrada.' })
+      return true
+    }
+    const { data: template } = await db.from('templates').select('status').eq('id', current.template_id).maybeSingle()
+    if (!template || template.status === 'published') {
+      sendJson(response, 409, { error: 'Duplique modelo publicado para editar cenas.' })
+      return true
+    }
+
+    try {
+      const body = await readJson(request)
+      const update = {}
+      if (body.name !== undefined) update.name = cleanText(body.name, 120, { required: true })
+      if (body.durationSeconds !== undefined) {
+        const duration = Number(body.durationSeconds)
+        if (!Number.isFinite(duration) || duration <= 0 || duration > 3600) throw Object.assign(new Error('Duração inválida.'), { statusCode: 400 })
+        update.duration_seconds = duration
+      }
+      if (body.trimStartSeconds !== undefined) {
+        const trimStart = Number(body.trimStartSeconds)
+        if (!Number.isFinite(trimStart) || trimStart < 0) throw Object.assign(new Error('Corte inválido.'), { statusCode: 400 })
+        update.trim_start_seconds = trimStart
+      }
+      if (body.trimEndSeconds !== undefined) {
+        const trimEnd = body.trimEndSeconds === null ? null : Number(body.trimEndSeconds)
+        if (trimEnd !== null && (!Number.isFinite(trimEnd) || trimEnd <= (update.trim_start_seconds ?? current.trim_start_seconds))) {
+          throw Object.assign(new Error('Corte inválido.'), { statusCode: 400 })
+        }
+        update.trim_end_seconds = trimEnd
+      }
+      if (body.customizationTypes !== undefined) {
+        if (!Array.isArray(body.customizationTypes) || !body.customizationTypes.length
+            || body.customizationTypes.some((type) => !customizationTypes.has(type))) {
+          throw Object.assign(new Error('Tipo de personalização inválido.'), { statusCode: 400 })
+        }
+        update.customization_types = body.customizationTypes
+      }
+      const videoId = body.videoBaseAssetId === undefined ? current.video_base_asset_id : body.videoBaseAssetId
+      if (videoId !== null) {
+        const video = await validateTemplateAsset(db, videoId, current.template_id, 'template_scene')
+        if (video.resource_type !== 'video' || video.access_level !== 'private') throw Object.assign(new Error('Vídeo inválido.'), { statusCode: 400 })
+      }
+      if (body.videoBaseAssetId !== undefined) update.video_base_asset_id = videoId
+
+      const audioId = body.fixedAudioAssetId === undefined ? current.fixed_audio_asset_id : body.fixedAudioAssetId
+      if (audioId !== null) {
+        if (!uuidPattern.test(audioId)) throw Object.assign(new Error('Áudio inválido.'), { statusCode: 400 })
+        const audio = await getMediaRecord(db, audioId)
+        if (!audio || audio.template_id !== current.template_id
+            || !['template_audio', 'template_music'].includes(audio.category)
+            || audio.resource_type !== 'video' || audio.access_level !== 'private') {
+          throw Object.assign(new Error('Áudio inválido.'), { statusCode: 400 })
+        }
+      }
+      if (body.fixedAudioAssetId !== undefined) update.fixed_audio_asset_id = audioId
+
+      if (body.fixedText !== undefined) update.fixed_text = body.fixedText === null ? null : cleanText(body.fixedText, 2000)
+      if (body.dynamicTextTemplate !== undefined) {
+        update.dynamic_text_template = body.dynamicTextTemplate === null ? null : cleanText(body.dynamicTextTemplate, 1000)
+        if (update.dynamic_text_template && !validateTextTemplate(update.dynamic_text_template)) {
+          throw Object.assign(new Error('Template de texto inválido.'), { statusCode: 400 })
+        }
+      }
+      if (body.audioSettings !== undefined) update.audio_settings = validObject(body.audioSettings)
+      if (body.overlaySettings !== undefined) update.overlay_settings = validObject(body.overlaySettings)
+      if (body.transitionSettings !== undefined) update.transition_settings = validObject(body.transitionSettings)
+      if (body.sceneStatus !== undefined) {
+        if (!['draft', 'ready', 'disabled'].includes(body.sceneStatus)) throw Object.assign(new Error('Status inválido.'), { statusCode: 400 })
+        if (body.sceneStatus === 'ready' && !videoId) throw Object.assign(new Error('Vídeo-base obrigatório.'), { statusCode: 400 })
+        update.scene_status = body.sceneStatus
+      }
+
+      const { data, error } = await db.from('template_scenes').update(update).eq('id', sceneId).select('*').single()
+      if (error) sendJson(response, 400, { error: 'Não foi possível atualizar a cena.' })
+      else sendJson(response, 200, data)
+    } catch (error) {
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Dados inválidos.' })
+    }
+    return true
+  }
+
+  async function handleDeleteScene(response, sceneId) {
+    if (!uuidPattern.test(sceneId)) {
+      sendJson(response, 400, { error: 'Identificador inválido.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const { data: scene } = await db.from('template_scenes').select('id,template_id').eq('id', sceneId).maybeSingle()
+    if (!scene) {
+      sendJson(response, 404, { error: 'Cena não encontrada.' })
+      return true
+    }
+    const { data: template } = await db.from('templates').select('status').eq('id', scene.template_id).maybeSingle()
+    if (!template || template.status === 'published') {
+      sendJson(response, 409, { error: 'Duplique modelo publicado para remover cenas.' })
+      return true
+    }
+    const { error } = await db.from('template_scenes').delete().eq('id', sceneId)
+    if (error) sendJson(response, 409, { error: 'Cena não foi removida.' })
+    else sendJson(response, 200, { deleted: true })
+    return true
+  }
+
+  async function handleAdminMediaUpload(request, response) {
+    const db = await database(response)
+    if (!db) return true
+    const adminIp = request.socket.remoteAddress ?? 'unknown'
+    if (!allowRateLimit(`admin-media:${adminIp}`, 20, 60 * 60 * 1000)) {
+      sendJson(response, 429, { error: 'Limite de uploads administrativos atingido.' })
+      return true
+    }
+    let upload
+    let cloudAsset
+    try {
+      upload = await parseMultipartFile(request, Number(env.MEDIA_MAX_UPLOAD_BYTES ?? 262144000), ['category', 'templateId', 'version'])
+      const category = upload.fields.category
+      if (!adminMediaCategories.has(category)) throw Object.assign(new Error('Categoria não permitida.'), { statusCode: 400 })
+      const templateId = upload.fields.templateId || null
+      const version = upload.fields.version ? Number(upload.fields.version) : null
+      if (templateMediaCategories.has(category)) {
+        if (!templateId || !uuidPattern.test(templateId) || !Number.isInteger(version) || version < 1) {
+          throw Object.assign(new Error('Modelo e versão são obrigatórios.'), { statusCode: 400 })
+        }
+        const { data: template } = await db.from('templates').select('id,status,version').eq('id', templateId).maybeSingle()
+        if (!template || template.status === 'published' || template.version !== version) {
+          throw Object.assign(new Error('Carregue arquivos em versão rascunho.'), { statusCode: 409 })
+        }
+      }
+      cloudAsset = await media.uploadFile({
+        path: upload.filePath,
+        category,
+        templateId,
+        version,
+      })
+      const { data, error } = await db.from('media_assets').insert(mediaInsertRecord(cloudAsset, { templateId }))
+        .select('id,category,resource_type,delivery_type,access_level,format,size_bytes,width,height,duration_seconds,created_at')
+        .single()
+      if (error) {
+        await media.deleteAsset(cloudAsset)
+        sendJson(response, 503, { error: 'Biblioteca de mídia indisponível.' })
+        return true
+      }
+      if (templateId) {
+        const { error: linkError } = await db.from('template_media_assets').insert({
+          template_id: templateId,
+          media_asset_id: data.id,
+        })
+        if (linkError) {
+          await db.from('media_assets').delete().eq('id', data.id)
+          await media.deleteAsset(cloudAsset)
+          sendJson(response, 503, { error: 'Associação da mídia ao modelo falhou.' })
+          return true
+        }
+      }
+      sendJson(response, 201, { ...data, publicUrl: cloudAsset.publicUrl })
+    } catch (error) {
+      if (cloudAsset) {
+        try { await media.deleteAsset(cloudAsset) } catch {}
+      }
+      sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Arquivo não aceito.' })
+    } finally {
+      if (upload) await upload.cleanup()
+    }
+    return true
+  }
+
+  async function handleAdminMediaMetadata(response, assetId) {
+    if (!uuidPattern.test(assetId)) {
+      sendJson(response, 400, { error: 'Identificador inválido.' })
+      return true
+    }
+    const db = await database(response)
+    if (!db) return true
+    const { data: row, error } = await db.from('media_assets').select('*').eq('id', assetId).maybeSingle()
+    if (error || !row) {
+      sendJson(response, 404, { error: 'Arquivo não encontrado.' })
+      return true
+    }
+    try {
+      const metadata = await media.getMetadata({
+        publicId: row.cloudinary_public_id,
+        resourceType: row.resource_type,
+        deliveryType: row.delivery_type,
+      })
+      const responseBody = {
+        id: row.id,
+        category: row.category,
+        accessLevel: row.access_level,
+        format: metadata.format,
+        sizeBytes: metadata.bytes,
+        width: metadata.width ?? null,
+        height: metadata.height ?? null,
+        durationSeconds: metadata.duration ?? null,
+      }
+      if (row.access_level === 'public') {
+        responseBody.url = media.createPublicUrl({
+          publicId: row.cloudinary_public_id,
+          resourceType: row.resource_type,
+          deliveryType: row.delivery_type,
+          accessLevel: row.access_level,
+          format: row.format,
+        })
+      } else {
+        responseBody.temporaryUrl = media.createTemporaryUrl({
+          publicId: row.cloudinary_public_id,
+          resourceType: row.resource_type,
+          deliveryType: row.delivery_type,
+          accessLevel: row.access_level,
+          format: row.format,
+        })
+      }
+      sendJson(response, 200, responseBody)
+    } catch {
+      sendJson(response, 503, { error: 'Metadados de mídia indisponíveis.' })
+    }
+    return true
+  }
+
+  async function handle(request, response, url) {
+    const { pathname } = url
+    if (pathname === '/api/catalog' && request.method === 'GET') return handleCatalog(response)
+    if (pathname === '/api/orders' && request.method === 'POST') return handleCreateOrder(request, response)
+    if (pathname === '/api/uploads/photo' && request.method === 'POST') return handleVisitorPhoto(request, response)
+    const statusMatch = pathname.match(/^\/api\/orders\/([a-f\d]{32})\/status$/i)
+    if (statusMatch && request.method === 'GET') return handleOrderStatus(request, response, statusMatch[1])
+    const downloadMatch = pathname.match(/^\/api\/orders\/([a-f\d]{32})\/download$/i)
+    if (downloadMatch && request.method === 'GET') return handleDownload(request, response, downloadMatch[1])
+    const previewMatch = pathname.match(/^\/api\/orders\/([a-f\d]{32})\/preview$/i)
+    if (previewMatch && request.method === 'GET') return handlePreview(request, response, previewMatch[1])
+
+    if (pathname.startsWith('/api/admin/platform/')) {
+      if (!requireAdmin(request, response)) return true
+      if (pathname === '/api/admin/platform/status' && request.method === 'GET') {
+        sendJson(response, 200, {
+          supabase: getSupabaseConfigurationStatus(env),
+          cloudinary: media.isConfigured,
+          elevenlabsCredentials: Boolean(env.ELEVENLABS_API_KEY?.trim()),
+          voiceGeneration: voice.status,
+          checkout: 'disabled_until_payment_provider_is_configured',
+        })
+        return true
+      }
+      if (pathname === '/api/admin/platform/dashboard' && request.method === 'GET') return handleAdminDashboard(response)
+      if (pathname === '/api/admin/platform/products' && request.method === 'GET') return handleAdminProducts(response)
+      if (pathname === '/api/admin/platform/settings' && request.method === 'GET') return handleSettings(request, response, 'GET')
+      if (pathname === '/api/admin/platform/settings' && request.method === 'PATCH') {
+        if (!requireOrigin(request, response)) return true
+        return handleSettings(request, response, 'PATCH')
+      }
+      if (pathname === '/api/admin/platform/orders' && request.method === 'GET') return handleAdminOrders(response, url)
+      if (pathname === '/api/admin/platform/templates' && request.method === 'GET') return handleAdminTemplates(response)
+      if (pathname === '/api/admin/platform/templates' && request.method === 'POST') {
+        if (!requireOrigin(request, response)) return true
+        return handleCreateTemplate(request, response)
+      }
+      if (pathname === '/api/admin/platform/media') {
+        if (request.method === 'GET') return handleAdminMediaList(response, url)
+        if (request.method === 'POST') {
+          if (!requireOrigin(request, response)) return true
+          return handleAdminMediaUpload(request, response)
+        }
+      }
+      const productMatch = pathname.match(/^\/api\/admin\/platform\/products\/([0-9a-f-]+)$/i)
+      if (productMatch && request.method === 'PATCH') {
+        if (!requireOrigin(request, response)) return true
+        return handleUpdateProduct(request, response, productMatch[1])
+      }
+      const mediaMatch = pathname.match(/^\/api\/admin\/platform\/media\/([0-9a-f-]+)$/i)
+      if (mediaMatch && request.method === 'GET') return handleAdminMediaMetadata(response, mediaMatch[1])
+      const duplicateMatch = pathname.match(/^\/api\/admin\/platform\/templates\/([0-9a-f-]+)\/duplicate$/i)
+      if (duplicateMatch && request.method === 'POST') {
+        if (!requireOrigin(request, response)) return true
+        return handleDuplicateTemplate(response, duplicateMatch[1])
+      }
+      const publishMatch = pathname.match(/^\/api\/admin\/platform\/templates\/([0-9a-f-]+)\/publish$/i)
+      if (publishMatch && request.method === 'POST') {
+        if (!requireOrigin(request, response)) return true
+        return handlePublishTemplate(response, publishMatch[1])
+      }
+      const scenesMatch = pathname.match(/^\/api\/admin\/platform\/templates\/([0-9a-f-]+)\/scenes$/i)
+      if (scenesMatch && request.method === 'POST') {
+        if (!requireOrigin(request, response)) return true
+        return handleCreateScene(request, response, scenesMatch[1])
+      }
+      const reorderMatch = pathname.match(/^\/api\/admin\/platform\/templates\/([0-9a-f-]+)\/reorder-scenes$/i)
+      if (reorderMatch && request.method === 'POST') {
+        if (!requireOrigin(request, response)) return true
+        return handleReorderScenes(request, response, reorderMatch[1])
+      }
+      const sceneMatch = pathname.match(/^\/api\/admin\/platform\/scenes\/([0-9a-f-]+)$/i)
+      if (sceneMatch && request.method === 'PATCH') {
+        if (!requireOrigin(request, response)) return true
+        return handleUpdateScene(request, response, sceneMatch[1])
+      }
+      if (sceneMatch && request.method === 'DELETE') {
+        if (!requireOrigin(request, response)) return true
+        return handleDeleteScene(response, sceneMatch[1])
+      }
+      const templateMatch = pathname.match(/^\/api\/admin\/platform\/templates\/([0-9a-f-]+)$/i)
+      if (templateMatch && request.method === 'PATCH') {
+        if (!requireOrigin(request, response)) return true
+        return handleUpdateTemplate(request, response, templateMatch[1])
+      }
+      return false
+    }
+    return false
+  }
+
+  return { handle }
+}

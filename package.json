@@ -1,0 +1,38 @@
+{
+  "name": "noel-magico",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n web,api \"vite\" \"node server/index.mjs\"",
+    "build": "tsc -b && vite build",
+    "lint": "oxlint",
+    "preview": "vite preview",
+    "start": "node server/index.mjs",
+    "worker": "node worker/index.mjs",
+    "admin:hash": "node scripts/create-admin-hash.mjs",
+    "test:admin-auth": "node scripts/test-admin-auth.mjs",
+    "test:render": "node scripts/test-render.mjs",
+    "test:cloudinary": "node scripts/test-cloudinary.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.119.2",
+    "busboy": "^1.6.0",
+    "cloudinary": "^2.11.0",
+    "file-type": "^22.3.0",
+    "lucide-react": "^1.80.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "concurrently": "^10.0.7",
+    "oxlint": "^1.90.0",
+    "typescript": "~7.0.2",
+    "vite": "^8.3.6"
+  }
+}
