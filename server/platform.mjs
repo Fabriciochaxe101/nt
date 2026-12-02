@@ -234,7 +234,7 @@ function validateTextTemplate(value) {
   return !/[{}]/.test(stripped) && placeholders.every((key) => templateVariables.has(key))
 }
 
-export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdminSession, isProduction, env = process.env }) {
+export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdminSession, isProduction, isCheckoutEnabled = () => false, env = process.env }) {
   const media = createMediaService(env)
   const voice = new ElevenLabsProvider(env)
 
@@ -952,6 +952,17 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
     }
     const { data, error } = await query
     if (error) sendJson(response, 503, { error: 'Pedidos indisponíveis.' })
+    else sendJson(response, 200, data)
+    return true
+  }
+
+  async function handleAdminStoreOrders(response) {
+    const db = await database(response)
+    if (!db) return true
+    const { data, error } = await db.from('store_orders')
+      .select('public_id,product_name,amount_cents,payment_status,syncpay_reference_id,customer_email,personalization,created_at')
+      .order('created_at', { ascending: false }).limit(200)
+    if (error) sendJson(response, 503, { error: 'Pedidos de venda indisponíveis.' })
     else sendJson(response, 200, data)
     return true
   }
@@ -1679,7 +1690,7 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
           cloudinary: media.isConfigured,
           elevenlabsCredentials: Boolean(env.ELEVENLABS_API_KEY?.trim()),
           voiceGeneration: voice.status,
-          checkout: 'disabled_until_payment_provider_is_configured',
+          checkout: isCheckoutEnabled() ? 'syncpay_pix' : 'disabled',
         })
         return true
       }
@@ -1703,6 +1714,7 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
         return handleSettings(request, response, 'PATCH')
       }
       if (pathname === '/api/admin/platform/orders' && request.method === 'GET') return handleAdminOrders(response, url)
+      if (pathname === '/api/admin/platform/store-orders' && request.method === 'GET') return handleAdminStoreOrders(response)
       if (pathname === '/api/admin/platform/templates' && request.method === 'GET') return handleAdminTemplates(response)
       if (pathname === '/api/admin/platform/templates' && request.method === 'POST') {
         if (!requireOrigin(request, response)) return true

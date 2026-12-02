@@ -7,6 +7,7 @@ export type Product = {
   description: string
   details: string[]
   image: string
+  previewVideo?: string
   icon: 'video' | 'photo' | 'home' | 'letter' | 'certificate' | 'gift'
   badge?: string
   needsPhoto?: boolean
@@ -21,7 +22,8 @@ export const products: Product[] = [
     category: 'Vídeo',
     description: 'Uma mensagem especial, com o nome e as histórias que fazem seu pequeno brilhar.',
     details: ['Mensagem personalizada com nome e conquistas', 'Roteiro criado para esta experiência', 'Entrega digital após produção'],
-    image: '/images/christmas-ornaments.jpg',
+    image: '/images/santa-lendo-livro-card.jpg',
+    previewVideo: '/videos/santa-lendo-livro.mp4',
     icon: 'video',
     badge: 'Mais escolhido',
   },
@@ -32,8 +34,8 @@ export const products: Product[] = [
     price: 9.9,
     category: 'Foto',
     description: 'Uma lembrança de Natal feita para guardar — com cenário e detalhes personalizados.',
-    details: ['Composição natalina personalizada', 'Arquivo digital em alta resolução', 'Fotografia enviada pelo responsável'],
-    image: '/images/christmas-greenery.jpg',
+    details: ['Composição natalina personalizada', 'Arquivo digital em alta resolução', 'Foto selecionada pelo responsável'],
+    image: '/images/papai-noel-oficina-card.jpg',
     icon: 'photo',
     needsPhoto: true,
   },
@@ -44,8 +46,8 @@ export const products: Product[] = [
     price: 9.9,
     category: 'Foto',
     description: 'A magia de uma visita inesperada, preparada com o cenário da sua casa.',
-    details: ['Cena personalizada para o ambiente', 'Arquivo digital para compartilhar', 'Fotografia do ambiente enviada pelo responsável'],
-    image: '/images/christmas-ornaments.jpg',
+    details: ['Cena personalizada para o ambiente', 'Arquivo digital para compartilhar', 'Foto do ambiente selecionada pelo responsável'],
+    image: '/images/papai-noel-casa-card.jpg',
     icon: 'home',
     needsPhoto: true,
   },
@@ -56,8 +58,9 @@ export const products: Product[] = [
     price: 19.9,
     category: 'Vídeo',
     description: 'Uma visita em vídeo, pensada para o cantinho especial da sua família.',
-    details: ['Roteiro com nome e detalhes da criança', 'Cenário baseado na fotografia enviada', 'Entrega digital após produção'],
-    image: '/images/red-ornaments.jpg',
+    details: ['Roteiro com nome e detalhes da criança', 'Cenário inspirado na foto selecionada', 'Entrega digital após produção'],
+    image: '/images/papai-noel-casa-card.jpg',
+    previewVideo: '/videos/papai-noel-colocando-presente.mp4',
     icon: 'video',
     needsPhoto: true,
   },

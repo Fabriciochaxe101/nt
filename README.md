@@ -1,19 +1,22 @@
 # Noel Mágico
 
-MVP para uma loja de experiências natalinas personalizadas. O painel de produção foi preparado, mas **não está pronto para produção**. Supabase rejeita as chaves atuais; pedidos, pagamentos e entregas seguem bloqueados.
+MVP para uma loja de experiências natalinas personalizadas. O painel de produção foi preparado, mas **não está pronto para produção**. O checkout Pix SyncPay está implementado e permanece desativado até validar credenciais, banco e callback HTTPS por cobrança. Produção e entrega ainda não estão prontas.
 
 ## Arquitetura desta entrega
 
 - React 19, TypeScript, Vite e React Router para uma aplicação web responsiva.
 - Catálogo e preços em `src/data/products.ts`.
+- Vídeos demonstrativos locais da landing page em `public/videos/`; não são arquivos personalizados finais.
 - Componentes compartilhados em `src/components/`.
 - Páginas e fluxos em `src/pages/`.
 - Painel administrativo em `src/pages/AdminPage.tsx` e `src/pages/AdminStudio.tsx`; autenticação server-side em `server/index.mjs`.
 - Senha administrativa verificada por hash scrypt; cookie HttpOnly/SameSite Strict; sessão em memória expira em duas horas.
 - Há duas migrations PostgreSQL, APIs server-side, serviço Cloudinary e worker FFmpeg. Nenhuma migration foi aplicada ao Supabase remoto.
+- O checkout usa Pix da SyncPay no servidor; client secret fica fora do navegador. A confirmação usa callback individual e consulta autenticada da transação; cadastro global de webhook HMAC é opcional.
 - Supabase REST rejeita as chaves atuais com HTTP 401. Testes Cloudinary anteriores passaram para categorias genéricas; teste ampliado por categoria aguarda rotação das credenciais expostas.
 - A loja e a prévia atual continuam locais; não representam geração personalizada real.
-- Estado de personalização somente em memória, dentro da sessão do navegador.
+- Personalização fica em memória antes do checkout; ao gerar cobrança, pedido e dados necessários são salvos no Supabase.
+- Checkout guarda Pix, status e chave idempotente em `sessionStorage`, para recuperar a cobrança após atualizar a página; servidor revalida status antes de exibir Pix ou confirmação.
 
 ### Estrutura
 
@@ -55,11 +58,11 @@ scripts/
 1. Início → catálogo → página do produto.
 2. Personalização com nome, detalhes opcionais e confirmação de adulto responsável.
 3. Prévia ilustrativa local no navegador; não é um resultado personalizado nem usa IA.
-4. Checkout informativo, bloqueado até configuração do pagamento.
+4. Checkout Pix pela SyncPay, bloqueado até validar configuração, banco e webhook.
 5. Meus pedidos oferece busca visual por e-mail ou número, mas não consulta dados reais.
 6. `/admin` exige credenciais configuradas no servidor; métricas e dados operacionais ainda não estão conectados.
 
-Atualizar a página limpa os dados preenchidos. Fotografias não são enviadas. Nenhum dado de criança é persistido.
+Atualizar a página limpa a personalização ainda não enviada. Após gerar cobrança, dados do pedido ficam no Supabase e o status Pix permanece em `sessionStorage`. Fotografias não são enviadas.
 
 ## Dependências
 
@@ -68,6 +71,7 @@ Atualizar a página limpa os dados preenchidos. Fotografias não são enviadas. 
 - `lucide-react`: ícones.
 - `@supabase/supabase-js`: acesso server-side ao PostgreSQL do Supabase.
 - `cloudinary`: uploads e downloads autorizados.
+- `qrcode`: gera QR Code Pix localmente no navegador.
 - `busboy`, `file-type`: parsing e validação de uploads.
 - `vite`, `typescript`: desenvolvimento e compilação.
 - `concurrently`: inicia Vite e API localmente.
@@ -96,11 +100,14 @@ npm run test:admin-auth
 npm run test:render
 npm run test:voice
 npm run test:cloudinary
+npm run test:syncpay
 ```
 
 `test:render` cria clipes locais temporários e valida MP4 1080 × 1920, áudio, texto, foto, marca-d'água e transição. Remove todos os arquivos ao terminar.
 
 `test:voice` valida templates de texto e garante que a configuração sem autorização não chama ElevenLabs.
+
+`test:syncpay` usa `fetch` simulado; valida a cobrança e a assinatura HMAC do webhook sem chamadas externas, cobrança real ou gravação no Supabase. O endpoint completo ainda exige teste integrado em ambiente isolado.
 
 `test:cloudinary` cobre referência privada, vídeo-base privado, áudio fixo, música, áudio personalizado, demonstração pública, prévia privada e vídeo final privado. Valida metadados, acesso sem assinatura, download autorizado e exclusão. Usa quota Cloudinary; não chama IA nem ElevenLabs. Execute somente após rotacionar as credenciais expostas.
 
@@ -112,9 +119,13 @@ Para testar login local, configure `ADMIN_EMAIL` e `ADMIN_PASSWORD_HASH` em `.en
 
 Em produção, configure `NODE_ENV=production`, `PORT`, `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH` e `PUBLIC_ORIGIN` com a origem HTTPS exata. Cookie exige HTTPS. Sessão administrativa e rate limits ficam em memória e reinicializações encerram sessões; múltiplas instâncias exigem armazenamento compartilhado.
 
+Para configurar SyncPay, guarde `SYNCPAY_CLIENT_ID` e `SYNCPAY_CLIENT_SECRET` somente no `.env` do servidor. Defina `PUBLIC_ORIGIN` com a origem HTTPS exata. Cada cobrança envia `webhook_url` individual; o callback antigo não é confiável por si só, então o servidor consulta a transação autenticada na API e confere referência, descrição, moeda e valor. Não é necessário cadastrar webhook no painel nem definir `SYNCPAY_WEBHOOK_SECRET`. Aplique `supabase/migrations/20261201000100_syncpay_store_checkout.sql` após as migrations anteriores. Teste em ambiente isolado; depois habilite `SYNCPAY_ENABLED=true`.
+
+O checkout gera Pix e registra confirmação. Não habilite vendas até preparar produção, entrega, política de reembolso, atendimento e revisão jurídica. Experiências que exigem foto permanecem bloqueadas porque o formulário atual não envia arquivos.
+
 Não publique a build em host estático isolado: o login depende da API. As fotografias ilustrativas ficam em `public/images/`; fontes do Google carregam externamente. Confirme licenças e autoria antes de produção.
 
-Isso **não ativa vendas**. Antes de vender, alinhe as chaves Supabase, aplique e valide migration real, configure pagamento com webhook autenticado, conecte as telas administrativas, revise consentimento e retenção, e complete testes ponta a ponta. Não libere arquivo final antes da confirmação do pagamento no servidor.
+Isso **não ativa vendas**. Antes de vender, alinhe as chaves Supabase, aplique e valide migration real, teste callbacks individuais e consulta autenticada, conecte as telas administrativas, revise consentimento e retenção, e complete testes ponta a ponta. Não libere arquivo final antes da confirmação do pagamento no servidor.
 
 ## Estado das funcionalidades
 
@@ -135,7 +146,7 @@ Isso **não ativa vendas**. Antes de vender, alinhe as chaves Supabase, aplique 
 | Worker PostgreSQL e FFmpeg | Implementado em processo separado; render local validado; worker real aguarda Supabase, assets e cenas publicadas |
 | Prévia privada com marca-d'água e download final pago | Controles backend implementados; montagem completa depende de Supabase válido; pagamento ainda sem provedor |
 | Gerenciamento visual de modelos, cenas, mídia, vozes, personagens, pedidos, fila e custos | Interface e APIs administrativas implementadas; leitura/escrita remota pendente |
-| Checkout e webhook | Bloqueados; Mercado Pago não integrado |
+| Checkout Pix SyncPay com callback por cobrança | Implementado; desativado por padrão até validar credenciais, migration e API de status |
 | Voz | Adaptador ElevenLabs preparado; geração exige credenciais e dois opt-ins explícitos; sem geração paga nos testes |
 | Analytics, auditoria administrativa e CAPTCHA | Pendentes |
 | Catálogo público da loja | Segue usando `src/data/products.ts`; produtos no banco são rascunhos e imagens atuais ainda são locais |
@@ -157,6 +168,8 @@ Isso **não ativa vendas**. Antes de vender, alinhe as chaves Supabase, aplique 
 `supabase/migrations/20261125000100_platform_schema.sql` cria perfis, catálogo, personagens, vozes, templates versionados, cenas, biblioteca de mídia, pedidos, personalizações, fila, pagamentos, custos e configurações.
 
 `supabase/migrations/20261125000200_admin_production_studio.sql` adiciona configurações de renderização e tipos de cena, preserva cenas já configuradas, completa os seis slots Casa do Papai Noel e corrige duplicação de versões.
+
+`supabase/migrations/20261201000100_syncpay_store_checkout.sql` cria pedidos da loja e aplica eventos SyncPay assinados de forma idempotente. Migration ainda não aplicada no Supabase real.
 
 A migration também inclui RLS, índices, constraints, cinco modelos rascunho, seis placeholders de oito segundos no primeiro modelo, reserva atômica de jobs, criação idempotente de pedido, orçamento e métricas administrativas.
 
@@ -196,6 +209,9 @@ As rotas ficam sob `/api` e usam a sessão administrativa já existente. Não h�
 - `GET /api/catalog`: produtos e templates publicados.
 - `POST /api/uploads/photo`: upload privado com sessão visitante e expiração curta.
 - `POST /api/orders`: cria pedido, personalização e job via RPC; exige consentimento, idempotency key, orçamento e geração habilitada.
+- `POST /api/checkout/pix`: cria cobrança Pix SyncPay; valida valor no servidor e salva pedido no Supabase.
+- `GET /api/checkout/orders/:publicId`: consulta status Pix limitado à sessão que criou o pedido.
+- `POST /api/webhooks/syncpay`: valida HMAC, janela de cinco minutos, valor e moeda; processa eventos idempotentes.
 - `GET /api/orders/:publicId/status`: progresso e estágio real, limitado à sessão dona.
 - `GET /api/orders/:publicId/preview`: link temporário da prévia privada.
 - `GET /api/orders/:publicId/download`: libera arquivo final somente após pagamento confirmado no banco.
@@ -204,7 +220,7 @@ As rotas ficam sob `/api` e usam a sessão administrativa já existente. Não h�
 - `/api/admin/platform/templates/:id/scenes`, `/reorder-scenes`, `/publish`, `/duplicate`: editor e versionamento server-side.
 - `/api/admin/platform/templates/:id/preview`: storyboard no navegador com links privados temporários; não é render FFmpeg.
 
-O checkout e a geração pública começam desabilitados. O endpoint de configurações não permite ativá-los enquanto pagamento e produção não forem validados. Não existe webhook de pagamento; nenhum arquivo final pode ser produzido pelo fluxo atual.
+Checkout e geração permanecem desabilitados por padrão. SyncPay exige `SYNCPAY_ENABLED=true`, credenciais válidas, Supabase funcional e domínio HTTPS. Cada cobrança envia `webhook_url`; callback é confirmado consultando a transação pela API, sem configuração global de webhook ou segredo HMAC. A geração não foi integrada ao pagamento; nenhum arquivo final é produzido automaticamente após a cobrança.
 
 ### Worker e FFmpeg
 
@@ -247,6 +263,6 @@ Limpeza remove personalizações e mídia após expiração, e verifica referên
 4. Confirme Cloudinary em modo de pastas `dynamic`; rode testes temporários por categoria e confirme exclusão.
 5. Cadastre personagem e referências privadas; associe voz ativa sem habilitar geração paga.
 6. Envie seis vídeos-base de 8 segundos pela área Modelos e cenas; associe áudios fixos e mantenha o modelo como rascunho até validar todos.
-7. Configure provider de pagamento, assinatura de webhook, limites e retenção antes de habilitar checkout.
+7. Aplique a migration SyncPay e valide callback por cobrança, consulta autenticada e idempotência com `npm run test:syncpay`; não crie cobrança real para este teste.
 8. Teste Supabase → fila → Cloudinary → FFmpeg → prévia privada → saída final privada num ambiente isolado.
 9. Faça backup PostgreSQL e confirme recuperação de mídia no Cloudinary antes do lançamento.

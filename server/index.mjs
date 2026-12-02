@@ -5,6 +5,7 @@ import { scrypt, timingSafeEqual, randomBytes } from 'node:crypto'
 import { promisify } from 'node:util'
 import { extname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createCheckoutRouter } from './checkout.mjs'
 import { createPlatformRouter } from './platform.mjs'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -173,6 +174,7 @@ async function serveStatic(request, response, pathname) {
       '.jpeg': 'image/jpeg',
       '.js': 'text/javascript; charset=utf-8',
       '.json': 'application/json; charset=utf-8',
+      '.mp4': 'video/mp4',
       '.png': 'image/png',
       '.svg': 'image/svg+xml',
       '.webp': 'image/webp',
@@ -189,12 +191,14 @@ async function serveStatic(request, response, pathname) {
   }
 }
 
+const checkoutRouter = createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProduction })
 const platformRouter = createPlatformRouter({
   sendJson,
   readJson,
   verifyOrigin,
   getAdminSession: getSession,
   isProduction,
+  isCheckoutEnabled: checkoutRouter.isEnabled,
 })
 
 const server = createServer(async (request, response) => {
@@ -261,6 +265,7 @@ const server = createServer(async (request, response) => {
 
     if (pathname.startsWith('/api/')) {
       try {
+        if (await checkoutRouter.handle(request, response, url)) return
         if (await platformRouter.handle(request, response, url)) return
       } catch {
         if (!response.headersSent) sendJson(response, 503, { error: 'Serviço temporariamente indisponível.' })

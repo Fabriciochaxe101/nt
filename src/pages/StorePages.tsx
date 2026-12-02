@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, BadgeCheck, Camera, Check,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, BadgeCheck, Camera, Check, Copy,
   ChevronDown, CircleHelp, Clock3, FileText, Gift, Heart, Home, LockKeyhole,
-  Mail, ShieldCheck, Sparkles, Video, type LucideIcon,
+  Mail, QrCode, ShieldCheck, Sparkles, Video, Volume2, VolumeX, type LucideIcon,
 } from 'lucide-react'
+import QRCode from 'qrcode'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { FairyLights } from '../components/SiteLayout'
 import { formatPrice, products, type Product } from '../data/products'
@@ -18,29 +19,32 @@ const productIcons: Record<Product['icon'], LucideIcon> = {
   gift: Gift,
 }
 
-function daysUntilChristmas() {
-  const today = new Date()
-  const christmas = new Date(today.getFullYear(), 11, 25)
-  if (christmas < today) christmas.setFullYear(christmas.getFullYear() + 1)
-  return Math.ceil((christmas.getTime() - today.getTime()) / 86_400_000)
-}
-
 const faqItems = [
-  ['Já posso comprar uma experiência?', 'Ainda não. O checkout e o Mercado Pago não estão conectados. Não faça pagamentos por fora do site.'],
-  ['A prévia já é um vídeo ou uma foto criada por IA?', 'Não. A prévia é um exemplo de roteiro montado no navegador. Nenhum vídeo, foto ou PDF final é produzido nesta versão.'],
-  ['Minhas fotos ou informações da criança são enviadas?', 'Não. A foto não sai do seu dispositivo, e os campos ficam apenas na memória desta sessão.'],
-  ['Quanto custa? Existe alguma taxa escondida?', 'Os preços de cada experiência aparecem no catálogo. O checkout real ainda não existe; o valor final e eventuais taxas deverão aparecer antes de qualquer pagamento.'],
-  ['Posso acompanhar pedido por e-mail ou número?', 'A página já mostra os dois caminhos, mas a consulta ainda não está conectada a um banco de pedidos. Nenhum pedido pode ser localizado hoje.'],
-  ['Quanto tempo leva para receber?', 'Ainda não há prazo de entrega. Produção e entrega digital serão definidas e testadas antes de abrir as vendas.'],
-  ['E se eu não gostar ou quiser reembolso?', 'Como não há compra ativa, nenhuma cobrança ou solicitação de reembolso pode ser feita. A política completa será publicada antes do lançamento.'],
-  ['Preciso criar uma conta?', 'Não para explorar o site e criar uma prévia. A versão final permitirá compra sem cadastro prévio.'],
-  ['Quem pode contratar?', 'A contratação é destinada exclusivamente a adultos responsáveis. A versão final exigirá autorização adequada para compartilhar dados de crianças.'],
-  ['As imagens desta página são os produtos finais?', 'Não. São imagens ilustrativas de clima natalino. Os produtos personalizados ainda não são produzidos.'],
+  ['Posso comprar uma experiência?', 'O checkout aceita Pix via SyncPay quando a integração está habilitada. A disponibilidade aparece na etapa de pagamento.'],
+  ['A prévia já é um vídeo ou uma foto personalizada?', 'Não. Ela mostra vídeos demonstrativos com marca-d’água; não gera o arquivo personalizado final.'],
+  ['Minhas fotos ou informações da criança são enviadas?', 'Não. Os campos ficam na memória desta sessão, e as fotos selecionadas não são enviadas.'],
+  ['Quanto custa? Existe alguma taxa escondida?', 'Os valores de referência aparecem no catálogo. O preço final e eventuais taxas serão apresentados antes de qualquer compra.'],
+  ['Posso acompanhar pedido por e-mail ou número?', 'A confirmação do Pix aparece nesta sessão. A consulta de pedidos por e-mail ainda não está disponível.'],
+  ['Quanto tempo leva para receber?', 'Os prazos de produção e entrega serão informados antes da abertura das compras.'],
+  ['E se eu não gostar ou quiser reembolso?', 'As regras de cancelamento e reembolso precisam ser publicadas antes de habilitar vendas.'],
+  ['Preciso criar uma conta?', 'Não. Você pode explorar as experiências e montar uma prévia sem criar uma conta.'],
+  ['Quem pode contratar?', 'Somente adultos responsáveis devem contratar e compartilhar informações de crianças, com autorização adequada.'],
+  ['As imagens desta página são os produtos finais?', 'Não. Os cards mostram cenas dos vídeos demonstrativos disponíveis; ainda não são arquivos personalizados.'],
+]
+
+const exampleVideos = [
+  { src: '/videos/santa-lendo-livro.mp4', title: 'Papai Noel lendo um livro' },
+  { src: '/videos/papai-noel-acenando-oficina.mp4', title: 'Papai Noel acenando na oficina' },
+  { src: '/videos/papai-noel-colocando-presente.mp4', title: 'Papai Noel colocando um presente sob a árvore', className: 'example-video-gift' },
+]
+
+const demoPreviewVideos = [
+  { src: '/videos/preview-demo-book-watermarked.mp4', title: 'Papai Noel lendo um livro' },
+  { src: '/videos/preview-demo-watermarked.mp4', title: 'Papai Noel acenando na oficina' },
+  { src: '/videos/preview-demo-gift-watermarked.mp4', title: 'Papai Noel colocando um presente sob a árvore' },
 ]
 
 export function HomePage() {
-  const daysToChristmas = daysUntilChristmas()
-
   return (
     <>
       <section className="hero-section">
@@ -51,11 +55,11 @@ export function HomePage() {
           <div className="hero-copy">
             <span className="eyebrow light-eyebrow"><span className="eyebrow-star">✦</span> UM NATAL FEITO PARA ACREDITAR</span>
             <h1>O Papai Noel<br />sabe <em>seu nome.</em></h1>
-            <p>Transforme as pequenas histórias da sua família em uma surpresa que vai ficar no coração.</p>
-            <div className="hero-actions"><Link className="button button-gold" to="/experiencias">Criar minha surpresa <ArrowRight size={17} /></Link><a className="text-link light-link" href="#como-funciona">Descubra como funciona <ArrowDown size={15} /></a></div>
+            <p>Personalize uma mensagem com as histórias da sua família e visualize uma prévia no navegador.</p>
+            <div className="hero-actions"><Link className="button button-gold" to="/experiencias">Criar minha prévia <ArrowRight size={17} /></Link><a className="text-link light-link" href="#como-funciona">Descubra como funciona <ArrowDown size={15} /></a></div>
             <div className="hero-proof"><span className="proof-icon"><ShieldCheck size={16} /></span><span>Feito com carinho. Dados tratados com cuidado.</span></div>
           </div>
-          <div className="hero-note"><span className="note-ornament">✦</span><strong>{daysToChristmas}</strong><span>dias para<br />o Natal</span></div>
+          <LoopingVideo className="hero-video-note" src={exampleVideos[1].src} title={exampleVideos[1].title} />
           <div className="hero-caption"><span>NOEL MÁGICO</span><span>LEMBRANÇAS QUE ACONTECEM UMA VEZ POR ANO</span></div>
         </div>
         <div className="snow-layer" aria-hidden="true" />
@@ -67,7 +71,7 @@ export function HomePage() {
         <div><Heart size={17} /><span>Uma lembrança para guardar</span></div>
       </section>
 
-      <section className="price-ribbon page-width"><div className="price-ribbon-mark"><Sparkles size={19} /></div><div><span className="eyebrow">PREÇOS VISÍVEIS ANTES DE PERSONALIZAR</span><p>Experiências a partir de <strong>R$ 4,90</strong></p></div><Link to="/experiencias">Ver preços <ArrowRight size={16} /></Link></section>
+      <section className="price-ribbon page-width"><div className="price-ribbon-mark"><Sparkles size={19} /></div><div><span className="eyebrow">VALORES DE REFERÊNCIA</span><p>Experiências a partir de <strong>R$ 4,90</strong></p></div><Link to="/experiencias">Ver valores <ArrowRight size={16} /></Link></section>
 
       <section className="section page-width collection-section" id="experiencias">
         <div className="section-heading"><div><span className="eyebrow">UM PRESENTE DIFERENTE</span><h2>Escolha a magia<br /><em>que combina com vocês.</em></h2></div><Link className="text-link" to="/experiencias">Ver todas as experiências <ArrowUpRight size={16} /></Link></div>
@@ -76,12 +80,13 @@ export function HomePage() {
       </section>
 
       <MagicMoments />
+      <ExampleVideos />
 
       <section className="story-section" id="como-funciona">
         <div className="story-inner page-width">
           <div className="story-visual"><div className="story-image" /><div className="story-stamp"><span>feito</span><span>com</span><strong>✦</strong><span>carinho</span></div><div className="story-quote"><span>“</span><p>O presente é a surpresa.<br /><em>A lembrança é para sempre.</em></p></div></div>
           <div className="story-copy"><span className="eyebrow light-eyebrow">SIMPLES COMO ACREDITAR</span><h2>Três passos.<br /><em>Um momento inesquecível.</em></h2><p className="story-lede">A magia começa nos detalhes que só vocês conhecem.</p>
-            <ol className="steps-list"><li><span>01</span><div><b>Escolha a experiência</b><p>Vídeo, foto, carta ou um combo cheio de encanto.</p></div></li><li><span>02</span><div><b>Conte um pouquinho sobre a criança</b><p>Nome, interesses e conquistas deixam a surpresa pessoal.</p></div></li><li><span>03</span><div><b>Revise sua prévia</b><p>Confira a mensagem antes de seguir para o pagamento.</p></div></li></ol>
+            <ol className="steps-list"><li><span>01</span><div><b>Escolha a experiência</b><p>Vídeo, foto, carta ou um combo cheio de encanto.</p></div></li><li><span>02</span><div><b>Conte um pouquinho sobre a criança</b><p>Nome, interesses e conquistas deixam a surpresa pessoal.</p></div></li><li><span>03</span><div><b>Revise sua prévia</b><p>Confira uma simulação personalizada no navegador.</p></div></li></ol>
             <Link className="button button-outline-light" to="/experiencias">Encontrar minha experiência <ArrowRight size={16} /></Link>
           </div>
         </div>
@@ -106,9 +111,74 @@ function MagicMoments() {
           <article className="moment-card moment-card-offset"><img src="/images/christmas-greenery.jpg" alt="Ramos de pinheiro e detalhes vermelhos em uma composição natalina" loading="lazy" /><div className="moment-overlay" /><div className="moment-copy"><span>02 <i /> PARA GUARDAR</span><h3>Uma carta para<br />ler bem juntinhos.</h3><Link to="/experiencias/carta-do-papai-noel">Ver cartas <ArrowUpRight size={15} /></Link></div></article>
           <article className="moment-card moment-card-short"><img src="/images/wrapped-gift.jpg" alt="Presente de Natal embrulhado à mão" loading="lazy" /><div className="moment-overlay" /><div className="moment-copy"><span>03 <i /> UM PACOTE DE MAGIA</span><h3>Surpresa completa,<br />do começo ao fim.</h3><Link to="/experiencias/combo-natal-magico">Conhecer o combo <ArrowUpRight size={15} /></Link></div></article>
         </div>
-        <p className="moments-caption"><Sparkles size={14} /> Imagens ilustrativas. Cada experiência final será produzida após a ativação dos serviços.</p>
       </div>
     </section>
+  )
+}
+
+function ExampleVideos() {
+  return (
+    <section className="example-videos-section">
+      <div className="page-width">
+        <div className="example-videos-heading">
+          <span className="eyebrow">CENAS DE EXEMPLO</span>
+          <h2>Um pouco da magia<br /><em>em movimento.</em></h2>
+          <p>Conheça algumas cenas que inspiram as experiências Noel Mágico.</p>
+        </div>
+        <div className="example-videos-grid">
+          {exampleVideos.map((video) => (
+            <article className="example-video-card" key={video.src}>
+              <LoopingVideo className={`example-video-player ${video.className ?? ''}`} src={video.src} title={video.title} />
+            </article>
+          ))}
+        </div>
+        <p className="example-videos-note">Vídeos demonstrativos; não são arquivos personalizados entregues após a compra.</p>
+      </div>
+    </section>
+  )
+}
+
+function LoopingVideo({ src, title, className = '' }: { src: string; title: string; className?: string }) {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const [muted, setMuted] = useState(true)
+
+  const toggleAudio = () => {
+    const video = videoRef.current
+    if (!video) return
+    video.muted = !video.muted
+    setMuted(video.muted)
+  }
+
+  return (
+    <div className={`looping-video ${className}`}>
+      <video
+        ref={videoRef}
+        autoPlay
+        controls={false}
+        controlsList="nodownload nofullscreen noremoteplayback"
+        disablePictureInPicture
+        disableRemotePlayback
+        loop
+        muted={muted}
+        playsInline
+        preload="metadata"
+        aria-label={title}
+        onContextMenu={(event) => event.preventDefault()}
+      >
+        <source src={src} type="video/mp4" />
+        Seu navegador não suporta reprodução de vídeo.
+      </video>
+      <button
+        className="looping-video-audio"
+        type="button"
+        aria-label={muted ? 'Ativar áudio' : 'Silenciar áudio'}
+        aria-pressed={!muted}
+        onClick={toggleAudio}
+      >
+        {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+        <span>{muted ? 'Ativar áudio' : 'Silenciar'}</span>
+      </button>
+    </div>
   )
 }
 
@@ -120,10 +190,10 @@ export function ExperiencesPage() {
   return (
     <section className="page-width inner-page catalog-page">
       <div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Experiências</span></div>
-      <div className="page-intro"><span className="eyebrow">NATAL 2026 · ESCOLHA SUA SURPRESA</span><h1>Uma magia para<br /><em>cada jeito de acreditar.</em></h1><p>Escolha um presente, conte os detalhes e confira sua prévia antes de continuar.</p></div>
+      <div className="page-intro"><span className="eyebrow">NATAL 2026 · ESCOLHA SUA SURPRESA</span><h1>Uma magia para<br /><em>cada jeito de acreditar.</em></h1><p>Escolha uma experiência, personalize uma simulação e veja o valor antes do pagamento Pix.</p></div>
       <div className="filter-row" role="group" aria-label="Filtrar experiências">{categories.map((category) => <button key={category} className={filter === category ? 'filter-chip active' : 'filter-chip'} onClick={() => setFilter(category)}>{category}</button>)}</div>
       <div className="product-grid catalog-grid">{visible.map((product, index) => <ProductCard key={product.slug} product={product} index={index} />)}</div>
-      <div className="catalog-note"><ShieldCheck size={17} /><span>Você começa sem criar uma conta. Suas informações não são enviadas durante esta prévia.</span></div>
+      <div className="catalog-note"><ShieldCheck size={17} /><span>Sem cadastro. Dados de compra vão à SyncPay; personalização será salva para processar o pedido.</span></div>
     </section>
   )
 }
@@ -132,30 +202,55 @@ export function HowItWorksPage() {
   const steps = [
     { number: '01', title: 'Escolha uma experiência', copy: 'Compare fotos, vídeos, carta, certificado e combo. O valor aparece no catálogo antes de começar.' },
     { number: '02', title: 'Conte só o necessário', copy: 'Personalize com nome e detalhes opcionais. A contratação final será destinada a adultos responsáveis.' },
-    { number: '03', title: 'Confira a prévia', copy: 'Revise a mensagem antes de qualquer pagamento. Nesta versão, a prévia é ilustrativa e fica no navegador.' },
-    { number: '04', title: 'Pague e acompanhe', copy: 'Esta etapa ainda não está ativa. Quando pagamento e produção forem implementados, o pedido só seguirá após confirmação real.' },
+    { number: '03', title: 'Confira a prévia', copy: 'Revise uma simulação no navegador. Ela não é um arquivo final.' },
+    { number: '04', title: 'Pague via Pix', copy: 'Quando habilitado, o checkout gera QR Code Pix pela SyncPay e confirma o pagamento por webhook.' },
   ]
 
   return (
     <section className="page-width inner-page how-page">
       <div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Como funciona</span></div>
-      <div className="page-intro"><span className="eyebrow">SEM SURPRESAS NO CAMINHO</span><h1>Como funciona<br /><em>do primeiro clique à lembrança.</em></h1><p>Veja cada etapa com clareza. Hoje, personalização e prévia funcionam; compra e produção ainda não.</p></div>
-      <div className="how-steps">{steps.map((step) => <article className="how-step" key={step.number}><span className="how-step-number">{step.number}</span><div><h2>{step.title}</h2><p>{step.copy}</p></div>{step.number === '04' && <span className="pending-chip">EM PREPARAÇÃO</span>}</article>)}</div>
-      <div className="how-truth"><div className="how-truth-icon"><ShieldCheck size={21} /></div><div><span className="eyebrow">TRANSPARÊNCIA PRIMEIRO</span><h2>O que acontece nesta versão?</h2><p>Você pode navegar, personalizar e revisar uma prévia. Seus dados não são enviados, nenhum pedido é criado e nenhuma cobrança ou produção acontece.</p></div></div>
+      <div className="page-intro"><span className="eyebrow">SEM SURPRESAS NO CAMINHO</span><h1>Como funciona<br /><em>do primeiro clique à lembrança.</em></h1><p>Explore as etapas, personalize uma simulação e pague via Pix quando o checkout estiver habilitado.</p></div>
+      <div className="how-steps">{steps.map((step) => <article className="how-step" key={step.number}><span className="how-step-number">{step.number}</span><div><h2>{step.title}</h2><p>{step.copy}</p></div>{step.number === '04' && <span className="pending-chip">PIX</span>}</article>)}</div>
+      <div className="how-truth"><div className="how-truth-icon"><ShieldCheck size={21} /></div><div><span className="eyebrow">INFORMAÇÃO IMPORTANTE</span><h2>Sobre a prévia</h2><p>A prévia é uma simulação no navegador, não um arquivo final. Checkout e produção dependem de configuração e disponibilidade.</p></div></div>
       <Link to="/experiencias" className="button button-green how-cta">Explorar experiências <ArrowRight size={16} /></Link>
     </section>
+  )
+}
+
+function ProductMedia({ product, className }: { product: Product; className: string }) {
+  if (!product.previewVideo) return <img className={className} src={product.image} alt="" loading="lazy" />
+
+  return (
+    <video
+      className={className}
+      autoPlay
+      controls={false}
+      controlsList="nodownload nofullscreen noremoteplayback"
+      disablePictureInPicture
+      disableRemotePlayback
+      loop
+      muted
+      playsInline
+      preload="metadata"
+      poster={product.image}
+      aria-hidden="true"
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      <source src={product.previewVideo} type="video/mp4" />
+    </video>
   )
 }
 
 function ProductCard({ product, index }: { product: Product; index: number }) {
   const Icon = productIcons[product.icon]
   return (
-    <article className={`product-card card-${index % 4}`}>
-      <Link className="product-image-link" to={`/experiencias/${product.slug}`} aria-label={`Ver ${product.name}`}>
-        <div className="product-image-wrap"><img className="product-image" src={product.image} alt="" loading="lazy" /><span className="image-shade" />{product.badge && <span className="product-badge"><Sparkles size={12} />{product.badge}</span>}<span className="product-image-icon"><Icon size={18} /></span></div>
-      </Link>
-      <div className="product-info"><div className="product-category">{product.category} <span>·</span> feito para você</div><Link to={`/experiencias/${product.slug}`} className="product-title">{product.name}</Link><p>{product.description}</p><div className="product-card-bottom"><strong>{formatPrice(product.price)}</strong><Link to={`/experiencias/${product.slug}`} aria-label={`Escolher ${product.name}`} className="round-arrow"><ArrowUpRight size={17} /></Link></div></div>
-    </article>
+    <Link className={`product-card card-${index % 4}`} to={`/personalizar/${product.slug}`} aria-label={`Personalizar ${product.name}`}>
+      <div className="product-image-wrap">
+        <ProductMedia product={product} className="product-image" />
+        <span className="image-shade" />{product.badge && <span className="product-badge"><Sparkles size={12} />{product.badge}</span>}<span className="product-image-icon"><Icon size={18} /></span>
+      </div>
+      <div className="product-info"><div className="product-category">{product.category} <span>·</span> feito para você</div><span className="product-title">{product.name}</span><p>{product.description}</p><div className="product-card-bottom"><strong>{formatPrice(product.price)}</strong><span className="round-arrow" aria-hidden="true"><ArrowUpRight size={17} /></span></div></div>
+    </Link>
   )
 }
 
@@ -168,16 +263,16 @@ export function ProductPage() {
   return (
     <section className="page-width inner-page product-detail-page">
       <div className="breadcrumb"><Link to="/">Início</Link><span>/</span><Link to="/experiencias">Experiências</Link><span>/</span><span>{product.shortName}</span></div>
-      <div className="detail-layout"><div className="detail-photo"><img src={product.image} alt="" /><span className="detail-photo-tag"><Icon size={14} /> {product.category}</span><div className="detail-photo-caption">UMA SURPRESA QUE COMEÇA COM UM NOME</div></div><div className="detail-copy"><span className="eyebrow">UMA EXPERIÊNCIA NOEL MÁGICO</span><h1>{product.name}</h1><p className="detail-description">{product.description}</p><strong className="detail-price">{formatPrice(product.price)}</strong><span className="detail-delivery"><Clock3 size={15} /> Produto digital · produção após confirmação de pagamento</span><ul className="detail-features">{product.details.map((detail) => <li key={detail}><Check size={16} />{detail}</li>)}</ul>{product.needsPhoto && <p className="photo-disclaimer"><LockKeyhole size={15} /> A fotografia será selecionada no formulário. Ela não será enviada nesta versão.</p>}<Link className="button button-green detail-cta" to={`/personalizar/${product.slug}`}>Personalizar esta experiência <ArrowRight size={17} /></Link><span className="detail-no-account"><ShieldCheck size={14} /> Sem cadastro para começar</span></div></div>
+      <div className="detail-layout"><div className="detail-photo"><img src={product.image} alt="" /><span className="detail-photo-tag"><Icon size={14} /> {product.category}</span><div className="detail-photo-caption">UMA SURPRESA QUE COMEÇA COM UM NOME</div></div><div className="detail-copy"><span className="eyebrow">UMA EXPERIÊNCIA NOEL MÁGICO</span><h1>{product.name}</h1><p className="detail-description">{product.description}</p><strong className="detail-price">{formatPrice(product.price)}</strong><span className="detail-delivery"><Clock3 size={15} /> Pagamento via Pix · produção após confirmação</span><ul className="detail-features">{product.details.map((detail) => <li key={detail}><Check size={16} />{detail}</li>)}</ul>{product.needsPhoto && <p className="photo-disclaimer"><LockKeyhole size={15} /> O envio de fotos ainda não está disponível para pagamento.</p>}<Link className="button button-green detail-cta" to={`/personalizar/${product.slug}`}>Personalizar esta experiência <ArrowRight size={17} /></Link><span className="detail-no-account"><ShieldCheck size={14} /> Sem cadastro para começar</span></div></div>
     </section>
   )
 }
 
 export function CustomizePage({ onPreview }: { onPreview: (draft: PersonalizationDraft) => void }) {
   const { slug } = useParams()
+  const navigate = useNavigate()
   const product = products.find((item) => item.slug === slug)
-  const [fields, setFields] = useState<PersonalizationDraft>({ productSlug: slug ?? '', childName: '', pronunciation: '', age: '', achievements: '', interests: '', personalMessage: '', sender: '', scenario: 'sala decorada', photoName: '', contactEmail: '', whatsapp: '' })
-  const [adultConfirmed, setAdultConfirmed] = useState(false)
+  const [fields, setFields] = useState<PersonalizationDraft>({ productSlug: slug ?? '', childName: '', pronunciation: '', age: '', achievements: '', scenario: '', photoName: '' })
   const [photoError, setPhotoError] = useState(false)
 
   if (!product) return <NotFoundPage />
@@ -186,6 +281,7 @@ export function CustomizePage({ onPreview }: { onPreview: (draft: Personalizatio
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     onPreview(fields)
+    navigate('/previa')
   }
 
   return (
@@ -193,83 +289,346 @@ export function CustomizePage({ onPreview }: { onPreview: (draft: Personalizatio
       <div className="breadcrumb"><Link to="/">Início</Link><span>/</span><Link to="/experiencias">Experiências</Link><span>/</span><span>Personalização</span></div>
       <div className="form-heading"><span className="eyebrow">PASSO 1 DE 2 · PERSONALIZE</span><h1>Vamos preparar<br /><em>uma surpresa especial.</em></h1><p>Conte só o que ajuda a deixar a mensagem com a cara da sua família.</p></div>
       <div className="personalize-layout"><form className="personalize-form" onSubmit={submit}>
-        <div className="form-section"><div className="form-section-heading"><span>01</span><div><h2>Para quem é a surpresa?</h2><p>Nome é suficiente. Os outros detalhes são opcionais.</p></div></div><div className="form-grid"><label className="field field-wide">Nome da criança <span className="required-mark">*</span><input required maxLength={40} value={fields.childName} onChange={(event) => update('childName', event.target.value)} placeholder="Como ela é chamada?" /></label><label className="field">Como pronunciar? <span className="optional-label">opcional</span><input maxLength={60} value={fields.pronunciation} onChange={(event) => update('pronunciation', event.target.value)} placeholder="Ex.: Ma-ri-a" /></label><label className="field">Idade <span className="optional-label">opcional</span><input type="number" min="1" max="17" value={fields.age} onChange={(event) => update('age', event.target.value)} placeholder="Anos" /></label></div></div>
-        <div className="form-section"><div className="form-section-heading"><span>02</span><div><h2>O que faz essa criança única?</h2><p>Pequenos detalhes deixam a mensagem mais próxima.</p></div></div><div className="form-grid"><label className="field field-wide">Conquistas ou algo de que se orgulha <span className="optional-label">opcional</span><textarea maxLength={220} rows={3} value={fields.achievements} onChange={(event) => update('achievements', event.target.value)} placeholder="Uma gentileza, um desafio superado, algo novo que aprendeu…" /></label><label className="field field-wide">Interesses e coisas favoritas <span className="optional-label">opcional</span><input maxLength={160} value={fields.interests} onChange={(event) => update('interests', event.target.value)} placeholder="Desenho, dinossauros, futebol…" /></label><label className="field field-wide">Uma mensagem da família <span className="optional-label">opcional</span><textarea maxLength={220} rows={3} value={fields.personalMessage} onChange={(event) => update('personalMessage', event.target.value)} placeholder="O que você gostaria que o Papai Noel dissesse?" /></label><label className="field">De quem é o presente? <span className="optional-label">opcional</span><input maxLength={50} value={fields.sender} onChange={(event) => update('sender', event.target.value)} placeholder="Ex.: Mamãe e papai" /></label><label className="field">Cenário <span className="optional-label">opcional</span><select value={fields.scenario} onChange={(event) => update('scenario', event.target.value)}><option value="sala decorada">Sala decorada</option><option value="perto da árvore">Perto da árvore</option><option value="cantinho aconchegante">Cantinho aconchegante</option><option value="oficina do Papai Noel">Oficina do Papai Noel</option></select></label></div></div>
-         {product.needsPhoto && <div className="form-section photo-form-section"><div className="form-section-heading"><span>03</span><div><h2>Escolha uma fotografia</h2><p>Somente do ambiente ou da criança, conforme a experiência.</p></div></div><label className="upload-box"><input type="file" accept="image/jpeg,image/png,image/webp" required onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file && file.size > 10 * 1024 * 1024) { event.currentTarget.value = ''; setPhotoError(true); update('photoName', ''); return } setPhotoError(false); update('photoName', file?.name ?? '') }} /><span className="upload-icon"><Camera size={19} /></span><span className="upload-copy"><b>{fields.photoName || 'Selecionar fotografia'}</b><small>JPG, PNG ou WebP · até 10 MB</small></span><span className="upload-button">Escolher arquivo</span></label>{photoError && <p className="photo-error" role="alert">Escolha uma imagem de até 10 MB.</p>}<p className="privacy-note"><LockKeyhole size={14} /> Nesta prévia, o arquivo fica apenas no seu dispositivo e não é enviado.</p></div>}
-        <ContactFields fields={fields} update={update} />
-        <label className="adult-consent"><input type="checkbox" required checked={adultConfirmed} onChange={(event) => setAdultConfirmed(event.target.checked)} /><span>Confirmo que sou maior de 18 anos e responsável legal pela criança ou tenho autorização para compartilhar estas informações.</span></label>
-        <button className="button button-green form-submit" type="submit">Ver minha prévia <ArrowRight size={17} /></button><p className="form-footnote"><LockKeyhole size={14} /> Seus dados ficam nesta sessão do navegador.</p>
+        <div className="form-section"><div className="form-section-heading"><span>01</span><div><h2>Para quem é a surpresa?</h2><p>Todos os campos são opcionais.</p></div></div><div className="form-grid"><label className="field field-wide">Nome da criança <span className="optional-label">opcional</span><input maxLength={40} value={fields.childName} onChange={(event) => update('childName', event.target.value)} placeholder="Como ela é chamada?" /></label><label className="field">Como pronunciar? <span className="optional-label">opcional</span><input maxLength={60} value={fields.pronunciation} onChange={(event) => update('pronunciation', event.target.value)} placeholder="Ex.: Ma-ri-a" /></label><label className="field">Idade <span className="optional-label">opcional</span><input type="number" value={fields.age} onChange={(event) => update('age', event.target.value)} placeholder="Anos" /></label></div></div>
+        <div className="form-section"><div className="form-section-heading"><span>02</span><div><h2>O que faz essa criança única?</h2><p>Compartilhe apenas o que quiser.</p></div></div><div className="form-grid"><label className="field field-wide">Conquistas ou algo de que se orgulha <span className="optional-label">opcional</span><textarea maxLength={220} rows={3} value={fields.achievements} onChange={(event) => update('achievements', event.target.value)} placeholder="Uma gentileza, um desafio superado, algo novo que aprendeu…" /></label><label className="field field-wide">Cenário <span className="optional-label">opcional</span><select value={fields.scenario} onChange={(event) => update('scenario', event.target.value)}><option value="">Sem preferência</option><option value="sala decorada">Sala decorada</option><option value="perto da árvore">Perto da árvore</option><option value="cantinho aconchegante">Cantinho aconchegante</option><option value="oficina do Papai Noel">Oficina do Papai Noel</option></select></label></div></div>
+         {product.needsPhoto && <div className="form-section photo-form-section"><div className="form-section-heading"><span>03</span><div><h2>Escolha uma fotografia</h2><p>Opcional. Somente do ambiente ou da criança, conforme a experiência.</p></div></div><label className="upload-box"><input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file && file.size > 10 * 1024 * 1024) { event.currentTarget.value = ''; setPhotoError(true); update('photoName', ''); return } setPhotoError(false); update('photoName', file?.name ?? '') }} /><span className="upload-icon"><Camera size={19} /></span><span className="upload-copy"><b>{fields.photoName || 'Selecionar fotografia'}</b><small>JPG, PNG ou WebP · até 10 MB</small></span><span className="upload-button">Escolher arquivo</span></label>{photoError && <p className="photo-error" role="alert">Escolha uma imagem de até 10 MB.</p>}<p className="privacy-note"><LockKeyhole size={14} /> A foto permanece no seu dispositivo e não é enviada.</p></div>}
+        <button className="button button-green form-submit" type="submit">Ver minha prévia <ArrowRight size={17} /></button><p className="form-footnote"><LockKeyhole size={14} /> Os dados ficam na memória desta sessão e não são enviados.</p>
       </form>
-      <aside className="order-aside"><div className="aside-product-image"><img src={product.image} alt="" /></div><span className="eyebrow">SUA ESCOLHA</span><h3>{product.shortName}</h3><p>{product.description}</p><div className="aside-price"><span>Valor</span><strong>{formatPrice(product.price)}</strong></div><div className="aside-reminder"><Sparkles size={16} /><span>Você vai revisar uma prévia antes de qualquer pagamento.</span></div></aside></div>
+      <aside className="order-aside"><div className="aside-product-image"><ProductMedia product={product} className="aside-product-media" /></div><span className="eyebrow">SUA ESCOLHA</span><h3>{product.shortName}</h3><p>{product.description}</p><div className="aside-price"><span>Valor</span><strong>{formatPrice(product.price)}</strong></div><div className="aside-reminder"><Sparkles size={16} /><span>A prévia é ilustrativa. Pagamento Pix aparece no checkout quando habilitado.</span></div></aside></div>
     </section>
   )
 }
 
-function ContactFields({ fields, update }: { fields: PersonalizationDraft; update: (field: keyof PersonalizationDraft, value: string) => void }) {
-  return (
-    <div className="form-section">
-      <div className="form-section-heading"><span><Mail size={14} /></span><div><h2>Como acompanhar o pedido?</h2><p>Informe e-mail e/ou WhatsApp se quiser usar esses contatos quando o acompanhamento estiver ativo.</p></div></div>
-      <div className="form-grid">
-        <label className="field">E-mail <span className="optional-label">opcional</span><input type="email" autoComplete="email" maxLength={254} value={fields.contactEmail} onChange={(event) => update('contactEmail', event.target.value)} placeholder="voce@exemplo.com" /></label>
-        <label className="field">WhatsApp <span className="optional-label">opcional</span><input type="tel" autoComplete="tel" inputMode="tel" maxLength={20} value={fields.whatsapp} onChange={(event) => update('whatsapp', event.target.value)} placeholder="(11) 99999-9999" /></label>
-      </div>
-      <p className="privacy-note"><LockKeyhole size={14} /> Os contatos ficam nesta sessão. Nenhum pedido real pode ser acompanhado nesta versão.</p>
-    </div>
-  )
-}
 
 export function PreviewPage({ draft }: { draft: PersonalizationDraft | null }) {
   if (!draft) return <EmptyDraftPage />
   const product = products.find((item) => item.slug === draft.productSlug)
   if (!product) return <EmptyDraftPage />
 
+  const videoPreview = product.icon === 'video' || product.icon === 'gift'
   const name = draft.childName.trim() || 'meu querido'
   return (
     <section className="page-width inner-page preview-page">
       <div className="breadcrumb"><Link to="/">Início</Link><span>/</span><Link to="/experiencias">Experiências</Link><span>/</span><span>Prévia</span></div>
-      <div className="preview-heading"><span className="eyebrow">PASSO 2 DE 2 · CONFIRA COM CARINHO</span><h1>Uma mensagem<br /><em>quase pronta para o trenó.</em></h1><p>Esta é uma prévia de roteiro. A produção final ainda depende de integrações que não estão ativas.</p></div>
-      <div className="preview-layout"><article className="letter-preview"><div className="letter-top"><span>✦ NOEL MÁGICO</span><span>UMA PRÉVIA ILUSTRATIVA</span></div><div className="letter-star">✦</div><p className="letter-greeting">Ho, ho, ho, {name}!</p><p>Recebi notícias muito especiais sobre você. {draft.achievements ? `Soube que ${draft.achievements.trim().replace(/[.!?]+$/, '')} — isso merece um sorriso bem grande.` : 'Soube que seu coração está cheio de curiosidade e coisas boas.'}</p>{draft.interests && <p>Também me contaram que você gosta de {draft.interests}. Vou guardar esse detalhe com muito carinho!</p>}{draft.personalMessage && <p>{draft.personalMessage}</p>}<p>Continue espalhando gentileza por onde passar. Estarei torcendo por você neste Natal!</p><p className="letter-signoff">Com carinho e um abraço apertado,<br /><span>Papai Noel</span></p><div className="letter-bottom"><span>NATAL 2026</span><span>FEITO COM CARINHO · NÃO É UMA PRODUÇÃO FINAL</span></div></article>
-        <aside className="preview-aside"><div className="preview-summary"><span className="eyebrow">SUA EXPERIÊNCIA</span><div className="preview-product-row"><img src={product.image} alt="" /><div><b>{product.shortName}</b><span>{formatPrice(product.price)}</span></div></div><div className="summary-divider" /><p><Check size={15} /> Prévia revisada no seu navegador</p><p><LockKeyhole size={15} /> Nenhum dado enviado ou salvo</p><p><Clock3 size={15} /> Produção e pagamento indisponíveis</p></div><Link className="button button-green preview-continue" to="/checkout">Continuar para o checkout <ArrowRight size={16} /></Link><Link className="back-link" to={`/personalizar/${product.slug}`}><ArrowLeft size={14} /> Voltar e editar</Link><p className="preview-hint">O checkout ainda não está ativo. Nenhuma cobrança será feita.</p></aside></div>
+      <div className="preview-heading"><span className="eyebrow">PASSO 2 DE 2 · CONFIRA COM CARINHO</span><h1>{videoPreview ? <>Assista às amostras<br /><em>da experiência em vídeo.</em></> : <>Uma mensagem<br /><em>quase pronta para o trenó.</em></>}</h1><p>{videoPreview ? 'Estes vídeos são demonstrativos, não foram personalizados e não são arquivos finais.' : 'Esta é uma simulação de roteiro, não um arquivo final de foto ou PDF.'}</p></div>
+      <div className="preview-layout">{videoPreview ? <DemoVideoPreview /> : <article className="letter-preview"><div className="letter-top"><span>✦ NOEL MÁGICO</span><span>UMA PRÉVIA ILUSTRATIVA</span></div><div className="letter-star">✦</div><p className="letter-greeting">Ho, ho, ho, {name}!</p><p>Recebi notícias muito especiais sobre você. {draft.achievements ? `Soube que ${draft.achievements.trim().replace(/[.!?]+$/, '')} — isso merece um sorriso bem grande.` : 'Soube que seu coração está cheio de curiosidade e coisas boas.'}</p><p>Continue espalhando gentileza por onde passar. Estarei torcendo por você neste Natal!</p><p className="letter-signoff">Com carinho e um abraço apertado,<br /><span>Papai Noel</span></p><div className="letter-bottom"><span>NATAL 2026</span><span>PRÉVIA · NÃO É UM ARQUIVO FINAL</span></div></article>}
+        <aside className="preview-aside"><div className="preview-summary"><span className="eyebrow">SUA EXPERIÊNCIA</span><div className="preview-product-row"><img src={product.image} alt="" /><div><b>{product.shortName}</b><span>{formatPrice(product.price)}</span></div></div><div className="summary-divider" /><p><Check size={15} /> Prévia ilustrativa no navegador</p><p><LockKeyhole size={15} /> Dados de compra enviados somente no checkout</p><p><Clock3 size={15} /> Produção após confirmação do pagamento</p></div><Link className="button button-green preview-continue" to="/checkout">Continuar para pagamento Pix <ArrowRight size={16} /></Link><Link className="back-link" to={`/personalizar/${product.slug}`}><ArrowLeft size={14} /> Voltar e editar</Link></aside></div>
     </section>
   )
 }
 
+function DemoVideoPreview() {
+  return (
+    <div className="video-preview-gallery">
+      {demoPreviewVideos.map((video) => (
+        <figure className="video-preview-card" key={video.src}>
+          <div className="video-preview-frame">
+            <video
+              autoPlay
+              controls={false}
+              controlsList="nodownload nofullscreen noremoteplayback"
+              disablePictureInPicture
+              disableRemotePlayback
+              loop
+              muted
+              playsInline
+              preload="metadata"
+              aria-label={`Amostra demonstrativa: ${video.title}`}
+              onContextMenu={(event) => event.preventDefault()}
+            >
+              <source src={video.src} type="video/mp4" />
+              Seu navegador não suporta reprodução de vídeo.
+            </video>
+            <div className="video-preview-watermark" aria-hidden="true"><span>DEMONSTRAÇÃO</span></div>
+            <span className="video-preview-badge">AMOSTRA</span>
+          </div>
+        </figure>
+      ))}
+    </div>
+  )
+}
+
+type CheckoutPayment = { orderId: string; pixCode: string; paymentStatus: string; productSlug: string; amountCents: number }
+const checkoutPaymentStorageKey = 'noel-syncpay-payment'
+
+function readStoredCheckoutPayment(): CheckoutPayment | null {
+  try {
+    const value = sessionStorage.getItem(checkoutPaymentStorageKey)
+    if (!value) return null
+    const payment = JSON.parse(value) as Partial<CheckoutPayment>
+    if (typeof payment.orderId !== 'string' || !/^[a-f\d]{32}$/i.test(payment.orderId)
+        || typeof payment.pixCode !== 'string' || !payment.pixCode
+        || typeof payment.paymentStatus !== 'string' || typeof payment.productSlug !== 'string'
+        || !Number.isSafeInteger(payment.amountCents)) return null
+    return payment as CheckoutPayment
+  } catch {
+    return null
+  }
+}
+
+function getCheckoutIdempotencyKey(productSlug: string) {
+  const storageKey = `noel-syncpay-idempotency:${productSlug}`
+  try {
+    const existing = sessionStorage.getItem(storageKey)
+    if (existing && /^[0-9a-f-]{36}$/i.test(existing)) return existing
+    const next = crypto.randomUUID()
+    sessionStorage.setItem(storageKey, next)
+    return next
+  } catch {
+    return crypto.randomUUID()
+  }
+}
+
 export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) {
   const product = draft ? products.find((item) => item.slug === draft.productSlug) : undefined
+  const navigate = useNavigate()
+  const [checkoutEnabled, setCheckoutEnabled] = useState<boolean | null>(null)
+  const [customer, setCustomer] = useState({ name: '', email: '', document: '', phone: '' })
+  const [consent, setConsent] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [payment, setPayment] = useState<CheckoutPayment | null>(readStoredCheckoutPayment)
+  const [paymentVerified, setPaymentVerified] = useState(false)
+  const [qrCode, setQrCode] = useState('')
+  const [copied, setCopied] = useState(false)
+  const checkoutProduct = product ?? products.find((item) => item.slug === payment?.productSlug)
+  const paymentOrderId = payment?.orderId
+  const currentPaymentStatus = payment?.paymentStatus
+
+  useEffect(() => {
+    try {
+      if (payment) sessionStorage.setItem(checkoutPaymentStorageKey, JSON.stringify(payment))
+      else sessionStorage.removeItem(checkoutPaymentStorageKey)
+    } catch {}
+  }, [payment])
+
+  useEffect(() => {
+    let active = true
+    fetch('/api/checkout/status')
+      .then((response) => response.json())
+      .then((data: { enabled?: boolean }) => { if (active) setCheckoutEnabled(data.enabled === true) })
+      .catch(() => { if (active) setCheckoutEnabled(false) })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    if (!payment?.pixCode) return
+    let active = true
+    QRCode.toDataURL(payment.pixCode, {
+      errorCorrectionLevel: 'M',
+      margin: 1,
+      width: 240,
+      color: { dark: '#17392c', light: '#ffffff' },
+    }).then((value) => { if (active) setQrCode(value) }).catch(() => { if (active) setQrCode('') })
+    return () => { active = false }
+  }, [payment?.pixCode])
+
+  useEffect(() => {
+    const terminalStatuses = ['completed', 'failed', 'refused', 'three_ds_failed', 'refunding', 'refunded', 'chargeback', 'med']
+    if (!paymentOrderId || (paymentVerified && terminalStatuses.includes(currentPaymentStatus ?? ''))) return
+    let active = true
+    const checkStatus = async () => {
+      try {
+        const response = await fetch(`/api/checkout/orders/${paymentOrderId}`)
+        if (!response.ok) return
+        const data = await response.json()
+        if (active && data.orderId === paymentOrderId && typeof data.pixCode === 'string'
+            && typeof data.paymentStatus === 'string' && typeof data.productSlug === 'string'
+            && Number.isSafeInteger(data.amountCents)) {
+          setPayment({
+            orderId: data.orderId,
+            pixCode: data.pixCode,
+            paymentStatus: data.paymentStatus,
+            productSlug: data.productSlug,
+            amountCents: data.amountCents,
+          })
+          setPaymentVerified(true)
+        }
+      } catch {}
+    }
+    void checkStatus()
+    const timer = window.setInterval(checkStatus, 30_000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [paymentOrderId, paymentVerified, currentPaymentStatus])
+
+  const updateCustomer = (field: keyof typeof customer, value: string) => {
+    setCustomer((current) => ({ ...current, [field]: value }))
+  }
+
+  const submitPayment = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!product || !draft || checkoutEnabled !== true || !consent) return
+    setLoading(true)
+    setError('')
+    try {
+      const response = await fetch('/api/checkout/pix', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          idempotencyKey: getCheckoutIdempotencyKey(product.slug),
+          productSlug: product.slug,
+          customer,
+          personalization: draft,
+          parentalConsent: consent,
+        }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error ?? 'Não foi possível criar a cobrança Pix.')
+      setPayment({ orderId: data.orderId, pixCode: data.pixCode, paymentStatus: data.paymentStatus, productSlug: product.slug, amountCents: data.amountCents })
+      setPaymentVerified(true)
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Não foi possível criar a cobrança Pix.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const copyPixCode = async () => {
+    if (!payment || !paymentVerified) return
+    try {
+      await navigator.clipboard.writeText(payment.pixCode)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      setError('Não foi possível copiar automaticamente. Selecione e copie o código Pix.')
+    }
+  }
+
+  const paymentConfirmed = paymentVerified && payment?.paymentStatus === 'completed'
+  const paymentFailed = paymentVerified && ['failed', 'refused', 'three_ds_failed', 'refunding', 'refunded', 'chargeback', 'med'].includes(payment?.paymentStatus ?? '')
+  const startAnotherPurchase = () => {
+    if (payment) {
+      const nextKey = crypto.randomUUID()
+      try { sessionStorage.setItem(`noel-syncpay-idempotency:${payment.productSlug}`, nextKey) } catch {}
+    }
+    setPayment(null)
+    setPaymentVerified(false)
+    setQrCode('')
+    if (paymentConfirmed) navigate('/experiencias')
+  }
+
   return (
-    <section className="page-width inner-page checkout-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Checkout</span></div><div className="checkout-shell"><div className="checkout-main"><span className="eyebrow">ÚLTIMA ETAPA · PAGAMENTO</span><h1>Sua surpresa<br /><em>merece um final seguro.</em></h1><div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>Checkout ainda não disponível</b><p>A integração de pagamento não foi configurada. Não faça pagamentos por outros canais.</p></div></div><div className="checkout-explainer"><h2>O que falta para ativar?</h2><p>Precisamos configurar o Mercado Pago no servidor, validar a confirmação por webhook e preparar a entrega privada do produto.</p><div className="checkout-checklist"><span><Check size={15} /> Nenhuma cobrança foi criada</span><span><Check size={15} /> Seus dados não foram enviados</span><span><Check size={15} /> Nenhuma produção foi iniciada</span></div></div><Link className="button button-green" to="/experiencias">Voltar às experiências <ArrowLeft size={16} /></Link></div><aside className="checkout-summary"><span className="eyebrow">RESUMO DO PEDIDO</span>{product && draft ? <><div className="checkout-product"><img src={product.image} alt="" /><div><b>{product.shortName}</b><span>Para {draft.childName}</span></div></div><div className="summary-divider" /><div className="summary-line"><span>Experiência digital</span><span>{formatPrice(product.price)}</span></div><div className="summary-total"><b>Total</b><strong>{formatPrice(product.price)}</strong></div></> : <><p className="no-order-text">Não há experiência selecionada nesta sessão.</p><Link to="/experiencias" className="text-link">Escolher uma experiência <ArrowRight size={15} /></Link></>}<div className="summary-safe"><ShieldCheck size={16} /><span>Pagamento e entrega segura serão ativados após configuração do servidor.</span></div></aside></div></section>
+    <section className="page-width inner-page checkout-page">
+      <div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Checkout</span></div>
+      <div className="checkout-shell">
+        <div className="checkout-main">
+          <span className="eyebrow">PAGAMENTO SEGURO · PIX</span>
+          <h1>Sua surpresa<br /><em>merece um final seguro.</em></h1>
+          {payment ? (
+            <div className="pix-payment-panel">
+              <div className={paymentConfirmed ? 'checkout-status payment-status-success' : paymentFailed ? 'checkout-status payment-status-error' : 'checkout-status'}>
+                <span className="status-icon">{paymentConfirmed ? <Check size={21} /> : paymentFailed ? <LockKeyhole size={21} /> : <QrCode size={21} />}</span>
+                <div><b>{!paymentVerified ? 'Verificando pedido' : paymentConfirmed ? 'Pagamento confirmado' : paymentFailed ? 'Pagamento não confirmado' : 'Pix aguardando pagamento'}</b><p>Pedido {payment.orderId}</p></div>
+              </div>
+              {!paymentVerified ? <p className="payment-followup">Estamos confirmando o status com o servidor antes de exibir os dados do Pix.</p> : paymentConfirmed ? <p className="payment-followup">Recebemos a confirmação da SyncPay. Guarde o número do pedido para falar com o atendimento.</p> : paymentFailed ? <p className="payment-followup">Este Pix não foi confirmado. Você pode iniciar uma nova cobrança.</p> : <>
+                <p className="pix-instructions">Leia o QR Code no aplicativo do banco ou copie o código Pix.</p>
+                {qrCode && <img className="pix-qr-code" src={qrCode} alt="QR Code Pix para pagamento" />}
+                <button className="button button-green pix-copy-button" type="button" onClick={copyPixCode}><Copy size={16} />{copied ? 'Código copiado' : 'Copiar código Pix'}</button>
+                <textarea className="pix-code-field" readOnly rows={4} aria-label="Código Pix copia e cola" value={payment.pixCode} onFocus={(event) => event.currentTarget.select()} />
+                <p className="payment-followup">A página confirma o pagamento automaticamente. Não pague mais de uma vez.</p>
+              </>}
+              {(paymentConfirmed || paymentFailed) && <button className="button button-green checkout-new-purchase" type="button" onClick={startAnotherPurchase}>{paymentConfirmed ? 'Comprar outra experiência' : 'Tentar outro Pix'}</button>}
+            </div>
+          ) : !product || !draft ? <div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>Escolha uma experiência</b><p>Selecione e personalize uma experiência antes de continuar.</p></div></div> : product.needsPhoto ? <div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>Envio de foto ainda não disponível</b><p>Esta experiência depende de uma foto. Não é possível cobrar por ela até o upload seguro ser configurado.</p></div></div> : checkoutEnabled === false ? (
+            <div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>Checkout Pix ainda não habilitado</b><p>A integração está pronta, mas o servidor precisa de credenciais SyncPay, banco e webhook válidos.</p></div></div>
+          ) : checkoutEnabled === null ? (
+            <div className="checkout-status"><span className="status-icon"><QrCode size={21} /></span><div><b>Verificando o checkout</b><p>Estamos verificando a disponibilidade do pagamento Pix.</p></div></div>
+          ) : (
+            <form className="checkout-form" onSubmit={submitPayment}>
+              <h2>Dados de quem está comprando</h2>
+              <div className="checkout-fields">
+                <label className="field field-wide">Nome completo<input required autoComplete="name" maxLength={160} value={customer.name} onChange={(event) => updateCustomer('name', event.target.value)} /></label>
+                <label className="field">E-mail<input required type="email" autoComplete="email" maxLength={254} value={customer.email} onChange={(event) => updateCustomer('email', event.target.value)} /></label>
+                <label className="field">CPF<input required inputMode="numeric" autoComplete="off" maxLength={14} value={customer.document} onChange={(event) => updateCustomer('document', event.target.value)} placeholder="000.000.000-00" /></label>
+                <label className="field field-wide">Celular com DDD<input required type="tel" inputMode="tel" autoComplete="tel" maxLength={20} value={customer.phone} onChange={(event) => updateCustomer('phone', event.target.value)} placeholder="(11) 99999-9999" /></label>
+              </div>
+              <label className="checkout-consent"><input type="checkbox" required checked={consent} onChange={(event) => setConsent(event.target.checked)} /><span>Confirmo que sou maior de 18 anos e responsável legal pela criança, ou tenho autorização para compartilhar estas informações. Autorizo o envio dos meus dados à SyncPay para processar o Pix.</span></label>
+              {error && <p className="checkout-error" role="alert">{error}</p>}
+              <button className="button button-green checkout-submit" type="submit" disabled={loading}>{loading ? 'Criando Pix…' : <>Gerar Pix de {formatPrice(product.price)} <ArrowRight size={16} /></>}</button>
+              <p className="checkout-privacy"><LockKeyhole size={14} /> Nome, CPF, e-mail e telefone serão enviados à SyncPay. Personalização será salva para processar o pedido.</p>
+            </form>
+          )}
+          {!payment && error && <p className="checkout-error" role="alert">{error}</p>}
+          <Link className="back-link checkout-back-link" to="/experiencias"><ArrowLeft size={14} /> Voltar às experiências</Link>
+        </div>
+        <aside className="checkout-summary">
+          <span className="eyebrow">RESUMO DA EXPERIÊNCIA</span>
+           {checkoutProduct && (draft || (payment && paymentVerified)) ? <><div className="checkout-product"><img src={checkoutProduct.image} alt="" /><div><b>{checkoutProduct.shortName}</b><span>{draft ? (draft.childName.trim() ? `Para ${draft.childName}` : 'Sem nome informado') : `Pedido ${payment?.orderId}`}</span></div></div><div className="summary-divider" /><div className="summary-line"><span>Experiência digital</span><span>{formatPrice(payment?.amountCents ? payment.amountCents / 100 : checkoutProduct.price)}</span></div><div className="summary-total"><b>Total</b><strong>{formatPrice(payment?.amountCents ? payment.amountCents / 100 : checkoutProduct.price)}</strong></div></> : <><p className="no-order-text">Não há experiência selecionada nesta sessão.</p><Link to="/experiencias" className="text-link">Escolher uma experiência <ArrowRight size={15} /></Link></>}
+          <div className="summary-safe"><ShieldCheck size={16} /><span>Pagamento Pix confirmado por webhook assinado da SyncPay.</span></div>
+        </aside>
+      </div>
+    </section>
   )
 }
 
 export function OrdersPage() {
-  const [lookupType, setLookupType] = useState<'email' | 'code'>('email')
-  const [lookupValue, setLookupValue] = useState('')
-  const [showStatus, setShowStatus] = useState(false)
-
-  const submitLookup = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setShowStatus(true)
-  }
-
-  return <section className="page-width inner-page orders-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Meus pedidos</span></div><div className="orders-layout"><div className="orders-copy"><span className="eyebrow">ACOMPANHE SUA SURPRESA</span><h1>Encontre seu pedido<br /><em>do seu jeito.</em></h1><p>Na loja completa, você poderá consultar por e-mail de compra ou número do pedido.</p><div className="notice-box"><LockKeyhole size={17} /><span>Nesta versão não existe banco de pedidos. A consulta abaixo não envia nem salva seus dados.</span></div></div><form className="orders-lookup" onSubmit={submitLookup}><span className="eyebrow">CONSULTA DE PEDIDO</span><div className="lookup-tabs" role="tablist" aria-label="Escolha como consultar"><button type="button" role="tab" aria-selected={lookupType === 'email'} className={lookupType === 'email' ? 'lookup-tab active' : 'lookup-tab'} onClick={() => { setLookupType('email'); setShowStatus(false); setLookupValue('') }}>Por e-mail</button><button type="button" role="tab" aria-selected={lookupType === 'code'} className={lookupType === 'code' ? 'lookup-tab active' : 'lookup-tab'} onClick={() => { setLookupType('code'); setShowStatus(false); setLookupValue('') }}>Por número do pedido</button></div><label className="lookup-field">{lookupType === 'email' ? 'E-mail usado na compra' : 'Número do pedido'}<input required type={lookupType === 'email' ? 'email' : 'text'} maxLength={100} value={lookupValue} onChange={(event) => { setLookupValue(event.target.value); setShowStatus(false) }} placeholder={lookupType === 'email' ? 'voce@exemplo.com' : 'Ex.: NM-2026-0001'} /></label><button className="button button-green lookup-submit" type="submit">Consultar pedido <ArrowRight size={16} /></button>{showStatus && <div className="lookup-result" role="status"><LockKeyhole size={16} /><span>Consulta ainda não conectada. Seu dado ficou apenas nesta página e não foi enviado.</span></div>}<p className="lookup-help">Não compartilhe seu número de pedido com outras pessoas.</p></form></div></section>
+  return <section className="page-width inner-page orders-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Meus pedidos</span></div><div className="orders-layout"><div className="orders-copy"><span className="eyebrow">ACOMPANHAMENTO</span><h1>Nenhum pedido<br /><em>para consultar.</em></h1><p>O acompanhamento estará disponível quando as compras pelo site forem abertas.</p></div><aside className="orders-lookup"><span className="eyebrow">CONSULTA DE PEDIDOS</span><h2>Nenhum pedido para consultar</h2><p>Esta página não recebe e-mail ou número de pedido. Nenhum pedido ou pagamento foi criado pelo site.</p><Link className="button button-green" to="/experiencias">Explorar experiências <ArrowRight size={16} /></Link></aside></div></section>
 }
-
 export function OrderStatusPage() {
   const { code } = useParams()
-  return <section className="page-width inner-page simple-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Acompanhamento</span></div><div className="simple-card"><span className="simple-icon"><Clock3 size={22} /></span><span className="eyebrow">ACOMPANHAMENTO PRIVADO</span><h1>Seu pedido vai aparecer<br /><em>por aqui.</em></h1><p>{code ? `Código consultado: ${code}.` : 'O acompanhamento estará disponível quando pedidos reais forem ativados.'} Esta versão não consulta pagamentos nem status de produção.</p><div className="notice-box"><LockKeyhole size={17} /><span>Não compartilhe códigos de pedido. Nenhum pedido foi criado por esta prévia.</span></div><Link to="/experiencias" className="button button-green">Voltar ao catálogo <ArrowRight size={16} /></Link></div></section>
+  return <section className="page-width inner-page simple-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Acompanhamento</span></div><div className="simple-card"><span className="simple-icon"><Clock3 size={22} /></span><span className="eyebrow">ACOMPANHAMENTO</span><h1>Acompanhamento<br /><em>não disponível.</em></h1><p>{code ? `Código informado: ${code}.` : 'A confirmação do pagamento aparece na sessão do checkout.'} A busca de pedidos por código ainda não está conectada.</p><div className="notice-box"><LockKeyhole size={17} /><span>Guarde o código do pedido e o e-mail usado na compra.</span></div><Link to="/experiencias" className="button button-green">Voltar ao catálogo <ArrowRight size={16} /></Link></div></section>
 }
 
 export function FaqPage() {
-  return <section className="page-width inner-page faq-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Perguntas frequentes</span></div><div className="page-intro"><span className="eyebrow">TUDO ÀS CLARAS</span><h1>Boas perguntas.<br /><em>Respostas honestas.</em></h1><p>Esta experiência está em desenvolvimento. Veja o que funciona nesta versão.</p></div><div className="faq-list">{faqItems.map(([question, answer]) => <details className="faq-item" key={question}><summary>{question}<ChevronDown size={18} /></summary><p>{answer}</p></details>)}</div><div className="faq-contact"><CircleHelp size={19} /><span>Ficou com outra dúvida?</span><Link to="/contato">Fale com o suporte <ArrowUpRight size={14} /></Link></div></section>
+  return <section className="page-width inner-page faq-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Perguntas frequentes</span></div><div className="page-intro"><span className="eyebrow">TUDO ÀS CLARAS</span><h1>Boas perguntas.<br /><em>Respostas honestas.</em></h1><p>Informações sobre personalização, privacidade, compras e entrega.</p></div><div className="faq-list">{faqItems.map(([question, answer]) => <details className="faq-item" key={question}><summary>{question}<ChevronDown size={18} /></summary><p>{answer}</p></details>)}</div><div className="faq-contact"><CircleHelp size={19} /><span>Ficou com outra dúvida?</span><Link to="/contato">Informações de atendimento <ArrowUpRight size={14} /></Link></div></section>
 }
 
 export function ContactPage() {
-  return <section className="page-width inner-page simple-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Contato e suporte</span></div><div className="simple-card"><span className="simple-icon"><Mail size={22} /></span><span className="eyebrow">ESTAMOS PREPARANDO TUDO</span><h1>Suporte de verdade,<br /><em>antes da primeira compra.</em></h1><p>O canal de atendimento será publicado antes de abrirmos os pedidos. Por enquanto, esta versão não coleta mensagens nem dados de contato.</p><div className="notice-box"><ShieldCheck size={17} /><span>Nenhum endereço de suporte fictício. Publicaremos o canal oficial quando estiver configurado.</span></div><Link to="/faq" className="button button-green">Consultar dúvidas frequentes <ArrowRight size={16} /></Link></div></section>
+  return <section className="page-width inner-page simple-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Contato e suporte</span></div><div className="simple-card"><span className="simple-icon"><Mail size={22} /></span><span className="eyebrow">ATENDIMENTO AO CLIENTE</span><h1>Estamos aqui<br /><em>para ajudar.</em></h1><p>O canal oficial de atendimento será informado quando as compras pelo site estiverem disponíveis.</p><div className="notice-box"><ShieldCheck size={17} /><span>Não envie dados pessoais ou de pagamento por canais não oficiais.</span></div><Link to="/faq" className="button button-green">Consultar dúvidas frequentes <ArrowRight size={16} /></Link></div></section>
 }
 
 export function LegalPage({ type }: { type: 'terms' | 'privacy' }) {
   const privacy = type === 'privacy'
-  return <section className="page-width inner-page legal-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>{privacy ? 'Política de privacidade' : 'Termos de uso'}</span></div><span className="eyebrow">DOCUMENTO INFORMATIVO · REQUER REVISÃO</span><h1>{privacy ? 'Privacidade com cuidado.' : 'Termos claros, sem surpresas.'}</h1><p className="legal-warning"><ShieldCheck size={17} /> Texto provisório. Revise com assessoria jurídica e atualize antes de operar ou coletar dados.</p>{privacy ? <div className="legal-copy"><h2>Dados nesta versão</h2><p>Os campos de personalização e a prévia permanecem somente na memória da sessão do navegador. Não há envio para servidor, armazenamento persistente, analytics ou treinamento de modelos.</p><h2>Fotografias</h2><p>Ao escolher uma fotografia no formulário, o navegador mostra apenas o nome do arquivo. A imagem não é carregada ou armazenada.</p><h2>Dados de crianças</h2><p>O serviço final deve ser contratado por adultos responsáveis, com coleta mínima, autorização adequada, armazenamento privado, retenção limitada e meios para exclusão.</p><h2>Contato e exclusão</h2><p>Não existe canal automatizado de suporte ou exclusão nesta versão, pois ela não armazena pedidos ou perfis.</p></div> : <div className="legal-copy"><h2>Disponibilidade</h2><p>Esta versão permite navegar pelo catálogo, preencher uma personalização e ver uma prévia ilustrativa. Não vende, cobra, produz ou entrega produtos digitais.</p><h2>Responsabilidade</h2><p>O uso futuro deve ser feito por adultos com autoridade para compartilhar os dados fornecidos. Não envie informações sensíveis nesta versão.</p><h2>Pagamentos e produção</h2><p>Pagamento, confirmação, produção, reembolso e entrega dependem de integrações ainda pendentes. Não há pedido real criado por este site.</p><h2>Versão final</h2><p>Termos comerciais completos, cancelamento, reembolso, prazos e responsabilidades serão publicados antes do início das vendas.</p></div>}</section>
+  return (
+    <section className="page-width inner-page legal-page">
+      <div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>{privacy ? 'Política de privacidade' : 'Termos de uso'}</span></div>
+      <span className="eyebrow">INFORMAÇÕES LEGAIS</span>
+      <h1>{privacy ? 'Privacidade com cuidado.' : 'Termos claros, sem surpresas.'}</h1>
+      <p className="legal-warning"><ShieldCheck size={17} /> Revise estes textos com assessoria jurídica antes de habilitar vendas.</p>
+      {privacy ? (
+        <div className="legal-copy">
+          <h2>1. Escopo desta política</h2>
+          <p>Esta política explica como a Noel Mágico trata informações durante a navegação, a personalização de uma experiência e, quando disponível, a realização e o acompanhamento de um pedido.</p>
+          <h2>2. Informações tratadas e finalidades</h2>
+          <p>Podem ser tratadas informações fornecidas voluntariamente em formulários, dados necessários para identificar e acompanhar um pedido, dados de pagamento processados pelo provedor e informações técnicas básicas da sessão. Esses dados servem para apresentar a prévia, registrar o pedido, confirmar o pagamento, organizar a produção manual, prestar atendimento e proteger o funcionamento do serviço.</p>
+          <p>As informações de personalização são usadas apenas para preparar a experiência solicitada e atender ao pedido. Não são usadas nesta versão para publicidade comportamental.</p>
+          <h2>3. Pagamentos e prestadores</h2>
+          <p>Quando o checkout estiver habilitado, a SyncPay processará a cobrança Pix. O servidor consulta a transação junto ao provedor antes de atualizar o status do pedido; uma notificação recebida, isoladamente, não confirma o pagamento.</p>
+          <p>O banco de dados do serviço guarda as informações necessárias para manter o pedido, seu status e sua personalização. Prestadores envolvidos recebem apenas as informações necessárias à função contratada e também podem aplicar suas próprias políticas de privacidade.</p>
+          <h2>4. Fotografias e informações de crianças</h2>
+          <p>Nesta versão, selecionar uma fotografia não envia o arquivo ao servidor. Experiências que dependem do envio de uma foto não devem ser contratadas até que esse recurso esteja disponível e suas condições sejam informadas.</p>
+          <p>O serviço é destinado à contratação por adultos responsáveis. A pessoa adulta deve ter autorização para fornecer informações relacionadas a crianças, limitar o conteúdo ao necessário e evitar informações sensíveis.</p>
+          <h2>5. Sessão, armazenamento e segurança</h2>
+          <p>Um cookie técnico pode manter a sessão necessária para associar a consulta ao pedido. Ele não é usado para rastreamento publicitário. Medidas técnicas e administrativas são adotadas para reduzir acesso, alteração ou divulgação indevidos; nenhum serviço conectado à internet pode garantir risco zero.</p>
+          <h2>6. Retenção e direitos</h2>
+          <p>As informações devem ser mantidas somente pelo período necessário para atender ao pedido, cumprir obrigações legais e proteger direitos. Os prazos específicos de retenção e eliminação precisam ser definidos antes da abertura das vendas.</p>
+          <p>Pedidos de acesso, correção ou exclusão poderão ser feitos pelo canal oficial de atendimento, que deverá ser publicado antes da abertura das compras. Direitos previstos na legislação aplicável permanecem preservados.</p>
+          <h2>7. Atualizações</h2>
+          <p>Esta política poderá mudar quando o serviço, seus recursos ou suas obrigações mudarem. A versão vigente ficará disponível nesta página; alterações relevantes devem ser informadas de forma clara.</p>
+        </div>
+      ) : (
+        <div className="legal-copy">
+          <h2>1. Uso do site</h2>
+          <p>O site permite conhecer as experiências Noel Mágico, preencher uma personalização e visualizar uma prévia ilustrativa. A navegação e a criação de uma prévia não concluem uma compra.</p>
+          <h2>2. Contratação responsável</h2>
+          <p>A contratação deve ser feita por uma pessoa adulta. Ao fornecer informações relacionadas a uma criança, a pessoa responsável declara ter autorização para fazê-lo e se compromete a compartilhar somente o necessário, sem conteúdo sensível ou inadequado.</p>
+          <h2>3. Produtos, imagens e prévias</h2>
+          <p>Imagens e vídeos exibidos no catálogo são demonstrações das experiências disponíveis. A prévia feita no navegador é uma simulação; não é o arquivo personalizado final, não garante reprodução idêntica e não representa uma entrega.</p>
+          <h2>4. Pedido e pagamento</h2>
+          <p>Preços, descrição do produto, formato, prazo e condições aplicáveis devem ser conferidos antes da confirmação do pedido. O checkout pode ficar indisponível enquanto a integração estiver desativada.</p>
+          <p>Quando disponível, o Pix é processado pela SyncPay. O pedido só será considerado pago após validação da transação pelo servidor. Um Pix pendente ou uma prévia não iniciam a produção nem liberam um arquivo final.</p>
+          <h2>5. Produção e entrega</h2>
+          <p>A produção do conteúdo personalizado é manual e começa após a confirmação do pagamento. O arquivo final não é gerado nem enviado automaticamente pelo site. Prazo, formato e canal de entrega devem ser apresentados antes da compra.</p>
+          <h2>6. Cancelamentos e atendimento</h2>
+          <p>Condições de cancelamento, reembolso, correção do material e atendimento devem ser informadas antes da abertura das vendas. Direitos garantidos pela legislação aplicável não são limitados por estes termos. O canal oficial de suporte será publicado quando estiver disponível.</p>
+          <h2>7. Uso de conteúdo</h2>
+          <p>Quem envia conteúdo deve ter autorização para usá-lo e compartilhá-lo. Marcas, textos, vídeos, imagens e demais materiais do site não podem ser copiados, revendidos ou utilizados fora das permissões legais ou expressamente concedidas.</p>
+          <h2>8. Disponibilidade e alterações</h2>
+          <p>Recursos podem mudar ou ficar temporariamente indisponíveis por manutenção, segurança ou ajustes do serviço. Mudanças relevantes nestes termos serão publicadas nesta página e não retiram direitos previstos em lei.</p>
+        </div>
+      )}
+    </section>
+  )
 }
 
 export function NotFoundPage() {
@@ -277,14 +636,13 @@ export function NotFoundPage() {
 }
 
 function HomeFaq() {
-  return <section className="home-faq-section"><FairyLights /><div className="page-width"><div className="home-faq-heading"><span className="eyebrow">DÚVIDAS SINCERAS</span><h2>O que você precisa<br /><em>saber antes de começar.</em></h2><p>Sem promessa escondida. Respondemos com clareza sobre compra, privacidade e entrega.</p></div><div className="home-faq-layout"><div className="faq-list home-faq-list">{faqItems.map(([question, answer]) => <details className="faq-item" key={question}><summary>{question}<ChevronDown size={18} /></summary><p>{answer}</p></details>)}</div><aside className="home-faq-aside"><span className="faq-aside-star">✦</span><span className="eyebrow">TUDO ÀS CLARAS</span><h3>Compra ainda não ativada.</h3><p>Explore com calma. Nenhum pagamento acontece nesta versão, e seus dados não saem do navegador.</p><Link to="/como-funciona">Veja como funciona <ArrowRight size={15} /></Link></aside></div></div></section>
+  return <section className="home-faq-section"><FairyLights /><div className="page-width"><div className="home-faq-heading"><span className="eyebrow">DÚVIDAS SINCERAS</span><h2>O que você precisa<br /><em>saber antes de começar.</em></h2><p>Informações claras sobre compra, privacidade e entrega.</p></div><div className="home-faq-layout"><div className="faq-list home-faq-list">{faqItems.map(([question, answer]) => <details className="faq-item" key={question}><summary>{question}<ChevronDown size={18} /></summary><p>{answer}</p></details>)}</div><aside className="home-faq-aside"><span className="faq-aside-star">✦</span><span className="eyebrow">PRÉVIA PERSONALIZADA</span><h3>Explore e personalize.</h3><p>Monte uma simulação no navegador. O checkout Pix depende da configuração do servidor.</p><Link to="/como-funciona">Veja como funciona <ArrowRight size={15} /></Link></aside></div></div></section>
 }
-
 function ClosingCallout() {
-  return <section className="closing-callout page-width"><span className="closing-star">✦</span><span className="eyebrow">A MAGIA COMEÇA COM UMA HISTÓRIA</span><h2>Qual é a história<br /><em>que merece ser lembrada?</em></h2><Link className="button button-gold" to="/experiencias">Escolher uma experiência <ArrowRight size={16} /></Link><span className="closing-footnote">Sem cadastro · Prévia no seu navegador · Nenhum pagamento nesta versão</span></section>
+  return <section className="closing-callout page-width"><span className="closing-star">✦</span><span className="eyebrow">A MAGIA COMEÇA COM UMA HISTÓRIA</span><h2>Qual é a história<br /><em>que merece ser lembrada?</em></h2><Link className="button button-gold" to="/experiencias">Escolher uma experiência <ArrowRight size={16} /></Link><span className="closing-footnote">Sem cadastro · Prévia no navegador</span></section>
 }
 
 function EmptyDraftPage() {
   const navigate = useNavigate()
-  return <section className="page-width inner-page simple-page"><div className="simple-card"><span className="simple-icon"><Sparkles size={22} /></span><span className="eyebrow">SUA PRÉVIA</span><h1>Vamos começar<br /><em>com uma escolha.</em></h1><p>A personalização desta sessão não está disponível. Escolha uma experiência para montar uma nova prévia.</p><button className="button button-green" onClick={() => navigate('/experiencias')}>Ver experiências <ArrowRight size={16} /></button></div></section>
+  return <section className="page-width inner-page simple-page"><div className="simple-card"><span className="simple-icon"><Sparkles size={22} /></span><span className="eyebrow">SUA PRÉVIA</span><h1>Vamos começar<br /><em>com uma escolha.</em></h1><p>Sua prévia não está aberta. Escolha uma experiência para montar uma nova prévia.</p><button className="button button-green" onClick={() => navigate('/experiencias')}>Ver experiências <ArrowRight size={16} /></button></div></section>
 }

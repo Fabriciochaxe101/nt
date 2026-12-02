@@ -18,7 +18,7 @@ function Header() {
 
   return (
     <>
-      <div className="announcement"><Snowflake size={13} /> Experiências de Natal com preços claros e prévia antes do checkout</div>
+      <div className="announcement"><Snowflake size={13} /> Prévia no navegador · Checkout Pix pela SyncPay</div>
       <header className="site-header">
         <div className="header-inner">
           <Link to="/" className="brand" onClick={closeMenu} aria-label="Noel Mágico, início">
@@ -55,7 +55,7 @@ function Footer() {
         <nav className="footer-quick-links" aria-label="Links úteis">
           <Link to="/experiencias">Experiências</Link><Link to="/como-funciona">Como funciona</Link><Link to="/faq">Dúvidas frequentes</Link><Link to="/pedidos">Meus pedidos</Link>
         </nav>
-        <div className="footer-status"><LockKeyhole size={17} /><span>Checkout ainda não ativado.<br />Nenhuma cobrança acontece nesta versão.</span></div>
+        <div className="footer-status"><LockKeyhole size={17} /><span>Checkout Pix protegido pela SyncPay.<br />Disponibilidade depende da configuração do servidor.</span></div>
       </div>
       <div className="footer-bottom page-width"><span>© 2026 Noel Mágico</span><span className="footer-legal-links"><Link to="/termos">Termos</Link><Link to="/privacidade">Privacidade</Link></span><span>Informação clara antes de qualquer compra.</span></div>
     </footer>

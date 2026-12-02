@@ -4,11 +4,6 @@ export type PersonalizationDraft = {
   pronunciation: string
   age: string
   achievements: string
-  interests: string
-  personalMessage: string
-  sender: string
   scenario: string
   photoName: string
-  contactEmail: string
-  whatsapp: string
 }

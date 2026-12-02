@@ -28,6 +28,16 @@ type DashboardMetrics = {
   estimated_cost_usd: number
   storage_bytes: number
 }
+type StoreOrder = {
+  public_id: string
+  product_name: string
+  amount_cents: number
+  payment_status: string
+  syncpay_reference_id: string | null
+  customer_email: string
+  personalization: Record<string, string | number | null>
+  created_at: string
+}
 
 const navigation: { id: AdminSection; label: string; icon: AdminIcon }[] = [
   { id: 'overview', label: 'Visão geral', icon: LayoutDashboard },
@@ -189,16 +199,16 @@ function AdminDashboard({ email, onLogout }: { email: string; onLogout: () => vo
       <main className="admin-main">
         <header className="admin-topbar"><div><span className="eyebrow">NOEL MÁGICO · ADMINISTRAÇÃO</span><h1>{pageTitles[section]}</h1></div><div className="admin-top-actions"><span className="admin-top-status"><span className="offline-dot" /> {metrics ? 'Dados reais conectados' : 'Integração operacional pendente'}</span><button type="button" className="admin-logout" onClick={logout} disabled={loggingOut}>{loggingOut ? 'Saindo…' : `Sair · ${email}`} <ArrowLeft size={14} /></button></div></header>
         {logoutError && <div className="admin-login-notice error" role="alert">{logoutError}</div>}
-        <div className="admin-security-alert" role="status"><ShieldAlert size={21} /><div><b>APIs administrativas usam sessão server-side; checkout e geração seguem bloqueados.</b><p>{integrationMessage}</p></div></div>
+        <div className="admin-security-alert" role="status"><ShieldAlert size={21} /><div><b>{platform?.checkout === 'syncpay_pix' ? 'Checkout Pix SyncPay habilitado; produção automática ainda não está conectada.' : 'Checkout Pix e geração seguem desabilitados.'}</b><p>{integrationMessage}</p></div></div>
         {section === 'overview' && <OverviewSection onOpen={setSection} metrics={metrics} />}
         {section === 'catalog' && <CatalogSection />}
         {['orders', 'characters', 'voices', 'media', 'templates', 'production', 'costs'].includes(section)
           && <Suspense fallback={<div className="admin-loading"><span className="loading-spinner" /> Carregando área administrativa…</div>}>
             <AdminStudio section={section as 'orders' | 'characters' | 'voices' | 'media' | 'templates' | 'production' | 'costs'} />
           </Suspense>}
-        {section === 'customers' && <EmptySection icon={Users} title="Dados de clientes indisponíveis" copy="Esta versão não coleta nem armazena e-mails, perfis ou dados de crianças. Acesso administrativo dependerá de permissões e registro de auditoria." />}
+        {section === 'customers' && <EmptySection icon={Users} title="Cadastro de clientes não disponível" copy="O checkout salva e-mail e personalização nos pedidos. Consulte esses dados somente na área protegida de pagamentos." />}
         {section === 'tracking' && <TrackingSection />}
-        {section === 'payments' && <PaymentsSection />}
+        {section === 'payments' && <PaymentsSection checkoutStatus={platform?.checkout} />}
         {section === 'settings' && <SettingsSection status={platform} />}
         <footer className="admin-footer"><span>NOEL MÁGICO · PAINEL EM DESENVOLVIMENTO</span><span>{metrics ? 'Métricas agregadas reais' : 'Métricas indisponíveis'}</span></footer>
       </main>
@@ -225,8 +235,24 @@ function TrackingSection() {
   return <section className="admin-content"><div className="admin-section-heading"><div><span className="eyebrow">ANÁLISE E CONVERSÃO</span><h2>Rastreamento do site</h2><p>Visitas, etapas de checkout e eventos ainda não são registrados.</p></div></div><div className="admin-tracking-grid">{['Visitas', 'Cliques no catálogo', 'Pré-vias concluídas', 'Abandono de checkout'].map((label) => <article className="admin-metric" key={label}><div className="admin-metric-top"><span>{label}</span><Activity size={17} /></div><strong>—</strong><small>Analytics não conectado</small></article>)}</div><div className="admin-info-box"><ShieldAlert size={17} /><span>Rastreamento futuro deve evitar dados pessoais de crianças. Configure consentimento, retenção curta e métricas agregadas.</span></div></section>
 }
 
-function PaymentsSection() {
-  return <section className="admin-content"><div className="admin-section-heading"><div><span className="eyebrow">FINANCEIRO</span><h2>Pagamentos e custos</h2><p>Nenhuma transação ou geração foi registrada.</p></div></div><div className="admin-integration-grid"><IntegrationCard name="Mercado Pago" status="Pendente" detail="PIX, cartão, webhook autenticado e idempotência" /><IntegrationCard name="Custos de IA" status="Sem dados" detail="Custo por geração e provedor ainda não conectado" /><IntegrationCard name="Reembolsos" status="Pendente" detail="Nenhuma cobrança real pode ser estornada nesta versão" /></div></section>
+function PaymentsSection({ checkoutStatus }: { checkoutStatus?: string }) {
+  const [orders, setOrders] = useState<StoreOrder[]>([])
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    fetch('/api/admin/platform/store-orders', { credentials: 'same-origin' })
+      .then(async (response) => {
+        const body = await response.json()
+        if (!response.ok) throw new Error(body.error ?? 'Pedidos de venda indisponíveis.')
+        return body as StoreOrder[]
+      })
+      .then((data) => { if (active) setOrders(data) })
+      .catch((requestError) => { if (active) setError(requestError instanceof Error ? requestError.message : 'Pedidos de venda indisponíveis.') })
+    return () => { active = false }
+  }, [])
+
+  return <section className="admin-content"><div className="admin-section-heading"><div><span className="eyebrow">FINANCEIRO</span><h2>Pagamentos e pedidos Pix</h2><p>Confirmações chegam por callback individual e são verificadas na SyncPay.</p></div></div><div className="admin-integration-grid"><IntegrationCard name="SyncPay · Pix" status={checkoutStatus === 'syncpay_pix' ? 'Habilitado' : 'Desabilitado'} detail="Cobranças e confirmação por callback por pedido" /><IntegrationCard name="Produção de vídeos" status="Manual" detail="Confira pedidos pagos e envie o vídeo manualmente" /><IntegrationCard name="Reembolsos" status="Manual" detail="Solicite e acompanhe reembolsos no painel SyncPay" /></div><div className="admin-section-heading admin-store-orders-heading"><div><span className="eyebrow">VENDAS</span><h3>Pedidos da loja</h3></div><span className="admin-count-badge">{orders.length} pedidos</span></div>{error ? <div className="admin-info-box"><ShieldAlert size={17} /><span>{error}</span></div> : orders.length ? <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Pedido / SyncPay</th><th>Produto</th><th>Cliente e personalização</th><th>Status</th><th>Valor</th><th>Data</th></tr></thead><tbody>{orders.map((order) => <tr key={order.public_id}><td><b>{order.public_id}</b><small>{order.syncpay_reference_id ?? 'Cobrança em processamento'}</small></td><td>{order.product_name}</td><td><b>{order.customer_email}</b><details className="admin-order-personalization"><summary>Ver personalização</summary><dl>{Object.entries(order.personalization).filter(([, value]) => value !== null && value !== '').map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl></details></td><td>{order.payment_status}</td><td>{formatPrice(order.amount_cents / 100)}</td><td>{new Date(order.created_at).toLocaleString('pt-BR')}</td></tr>)}</tbody></table></div> : <div className="admin-empty-inline"><ShoppingBag size={18} /><span>Nenhum pedido Pix registrado.</span></div>}</section>
 }
 
 function SettingsSection({ status }: { status: PlatformStatus | null }) {

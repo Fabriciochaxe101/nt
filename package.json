@@ -14,7 +14,9 @@
     "test:admin-auth": "node scripts/test-admin-auth.mjs",
     "test:render": "node scripts/test-render.mjs",
     "test:cloudinary": "node scripts/test-cloudinary.mjs",
-    "test:voice": "node scripts/test-voice.mjs"
+    "test:voice": "node scripts/test-voice.mjs",
+    "test:syncpay": "node scripts/test-syncpay.mjs",
+    "syncpay:webhook": "node scripts/register-syncpay-webhook.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",
@@ -22,12 +24,14 @@
     "cloudinary": "^2.11.0",
     "file-type": "^22.3.0",
     "lucide-react": "^1.80.0",
+    "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.7"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
