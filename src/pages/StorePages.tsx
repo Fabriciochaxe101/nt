@@ -33,9 +33,9 @@ const faqItems = [
 ]
 
 const exampleVideos = [
-  { src: '/videos/santa-lendo-livro.mp4', title: 'Papai Noel lendo um livro' },
-  { src: '/videos/papai-noel-acenando-oficina.mp4', title: 'Papai Noel acenando na oficina' },
-  { src: '/videos/papai-noel-colocando-presente.mp4', title: 'Papai Noel colocando um presente sob a árvore', className: 'example-video-gift' },
+  { src: '/videos/santa-lendo-livro-web.mp4', poster: '/images/santa-lendo-livro-card.jpg', title: 'Papai Noel lendo um livro' },
+  { src: '/videos/papai-noel-acenando-oficina-web.mp4', poster: '/images/papai-noel-oficina-card.jpg', title: 'Papai Noel acenando na oficina' },
+  { src: '/videos/papai-noel-colocando-presente-web.mp4', poster: '/images/papai-noel-casa-card.jpg', title: 'Papai Noel colocando um presente sob a árvore', className: 'example-video-gift' },
 ]
 
 const demoPreviewVideos = [
@@ -59,7 +59,7 @@ export function HomePage() {
             <div className="hero-actions"><Link className="button button-gold" to="/experiencias">Criar minha prévia <ArrowRight size={17} /></Link><a className="text-link light-link" href="#como-funciona">Descubra como funciona <ArrowDown size={15} /></a></div>
             <div className="hero-proof"><span className="proof-icon"><ShieldCheck size={16} /></span><span>Feito com carinho. Dados tratados com cuidado.</span></div>
           </div>
-          <LoopingVideo className="hero-video-note" src={exampleVideos[1].src} title={exampleVideos[1].title} />
+          <LoopingVideo className="hero-video-note" src={exampleVideos[1].src} poster={exampleVideos[1].poster} title={exampleVideos[1].title} />
           <div className="hero-caption"><span>NOEL MÁGICO</span><span>LEMBRANÇAS QUE ACONTECEM UMA VEZ POR ANO</span></div>
         </div>
         <div className="snow-layer" aria-hidden="true" />
@@ -128,7 +128,7 @@ function ExampleVideos() {
         <div className="example-videos-grid">
           {exampleVideos.map((video) => (
             <article className="example-video-card" key={video.src}>
-              <LoopingVideo className={`example-video-player ${video.className ?? ''}`} src={video.src} title={video.title} />
+              <LoopingVideo className={`example-video-player ${video.className ?? ''}`} src={video.src} poster={video.poster} title={video.title} />
             </article>
           ))}
         </div>
@@ -138,7 +138,7 @@ function ExampleVideos() {
   )
 }
 
-function LoopingVideo({ src, title, className = '' }: { src: string; title: string; className?: string }) {
+function LoopingVideo({ src, title, poster, className = '' }: { src: string; title: string; poster?: string; className?: string }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [muted, setMuted] = useState(true)
 
@@ -162,6 +162,7 @@ function LoopingVideo({ src, title, className = '' }: { src: string; title: stri
         muted={muted}
         playsInline
         preload="metadata"
+        poster={poster}
         aria-label={title}
         onContextMenu={(event) => event.preventDefault()}
       >
@@ -383,6 +384,7 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
   const product = draft ? products.find((item) => item.slug === draft.productSlug) : undefined
   const navigate = useNavigate()
   const [checkoutEnabled, setCheckoutEnabled] = useState<boolean | null>(null)
+  const [checkoutStatusMessage, setCheckoutStatusMessage] = useState('')
   const [customer, setCustomer] = useState({ name: '', email: '', document: '', phone: '' })
   const [consent, setConsent] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -404,11 +406,29 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
 
   useEffect(() => {
     let active = true
-    fetch('/api/checkout/status')
-      .then((response) => response.json())
-      .then((data: { enabled?: boolean }) => { if (active) setCheckoutEnabled(data.enabled === true) })
-      .catch(() => { if (active) setCheckoutEnabled(false) })
-    return () => { active = false }
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 5_000)
+    fetch('/api/checkout/status', { signal: controller.signal })
+      .then((response) => {
+        if (response.status === 404) throw new Error('A rota /api/checkout/status não está publicada neste domínio.')
+        if (!response.ok) throw new Error(`O servidor de pagamento respondeu com HTTP ${response.status}.`)
+        return response.json()
+      })
+      .then((data: { enabled?: boolean }) => {
+        if (!active) return
+        const enabled = data.enabled === true
+        setCheckoutEnabled(enabled)
+        setCheckoutStatusMessage(enabled ? '' : 'O servidor ainda não habilitou o pagamento Pix.')
+      })
+      .catch((statusError: unknown) => {
+        if (!active) return
+        setCheckoutEnabled(false)
+        setCheckoutStatusMessage(statusError instanceof Error && statusError.name === 'AbortError'
+          ? 'A verificação do pagamento excedeu o tempo limite.'
+          : statusError instanceof Error ? statusError.message : 'Não foi possível consultar o servidor de pagamento.')
+      })
+      .finally(() => window.clearTimeout(timeout))
+    return () => { active = false; window.clearTimeout(timeout); controller.abort() }
   }, [])
 
   useEffect(() => {
@@ -530,7 +550,7 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
               {(paymentConfirmed || paymentFailed) && <button className="button button-green checkout-new-purchase" type="button" onClick={startAnotherPurchase}>{paymentConfirmed ? 'Comprar outra experiência' : 'Tentar outro Pix'}</button>}
             </div>
           ) : !product || !draft ? <div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>Escolha uma experiência</b><p>Selecione e personalize uma experiência antes de continuar.</p></div></div> : product.needsPhoto ? <div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>Envio de foto ainda não disponível</b><p>Esta experiência depende de uma foto. Não é possível cobrar por ela até o upload seguro ser configurado.</p></div></div> : checkoutEnabled === false ? (
-            <div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>Checkout Pix ainda não habilitado</b><p>A integração está pronta, mas o servidor precisa de credenciais SyncPay, banco e webhook válidos.</p></div></div>
+            <div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>Checkout Pix ainda não habilitado</b><p>{checkoutStatusMessage || 'O pagamento será liberado quando a API, o banco e as configurações do servidor estiverem prontos.'}</p></div></div>
           ) : checkoutEnabled === null ? (
             <div className="checkout-status"><span className="status-icon"><QrCode size={21} /></span><div><b>Verificando o checkout</b><p>Estamos verificando a disponibilidade do pagamento Pix.</p></div></div>
           ) : (
