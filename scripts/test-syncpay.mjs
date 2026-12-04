@@ -108,6 +108,18 @@ const checkoutRouter = createCheckoutRouter({
   verifyOrigin: () => true,
   isProduction: false,
   env: checkoutEnv,
+  getDatabase: () => ({
+    from: (table) => ({
+      select: (column) => ({
+        limit: async (count) => {
+          assert.deepEqual([table, column, count], table === 'store_orders'
+            ? ['store_orders', 'id', 0]
+            : ['syncpay_store_events', 'event_id', 0])
+          return { data: [], error: null }
+        },
+      }),
+    }),
+  }),
 })
 const checkoutStatus = {}
 assert.equal(await checkoutRouter.handle(
@@ -115,7 +127,29 @@ assert.equal(await checkoutRouter.handle(
   checkoutStatus,
   new URL('https://loja.example.com/api/checkout/status'),
 ), true)
-assert.deepEqual(checkoutStatus, { statusCode: 200, body: { enabled: true, paymentMethod: 'pix' } })
+assert.deepEqual(checkoutStatus, {
+  statusCode: 200,
+  body: { enabled: true, paymentMethod: 'pix', databaseReady: true },
+})
+
+const unavailableDatabaseRouter = createCheckoutRouter({
+  sendJson: (response, statusCode, body) => Object.assign(response, { statusCode, body }),
+  readJson: async () => ({}),
+  verifyOrigin: () => true,
+  isProduction: false,
+  env: checkoutEnv,
+  getDatabase: () => ({ from: () => ({ select: () => ({ limit: async () => ({ data: null, error: new Error('table unavailable') }) }) }) }),
+})
+const unavailableDatabaseStatus = {}
+assert.equal(await unavailableDatabaseRouter.handle(
+  { method: 'GET' },
+  unavailableDatabaseStatus,
+  new URL('https://loja.example.com/api/checkout/status'),
+), true)
+assert.deepEqual(unavailableDatabaseStatus, {
+  statusCode: 200,
+  body: { enabled: false, paymentMethod: 'pix', databaseReady: false },
+})
 
 const rawBody = '{"event":"transaction.updated"}'
 const timestamp = Math.floor(Date.now() / 1000)

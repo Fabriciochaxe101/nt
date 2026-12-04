@@ -414,11 +414,13 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
         if (!response.ok) throw new Error(`O servidor de pagamento respondeu com HTTP ${response.status}.`)
         return response.json()
       })
-      .then((data: { enabled?: boolean }) => {
+      .then((data: { enabled?: boolean; databaseReady?: boolean | null }) => {
         if (!active) return
         const enabled = data.enabled === true
         setCheckoutEnabled(enabled)
-        setCheckoutStatusMessage(enabled ? '' : 'O servidor ainda não habilitou o pagamento Pix.')
+        setCheckoutStatusMessage(data.databaseReady === false
+          ? 'O banco ou as tabelas do checkout não estão acessíveis. Confira a configuração do Supabase em produção.'
+          : enabled ? '' : 'O servidor ainda não habilitou o pagamento Pix.')
       })
       .catch((statusError: unknown) => {
         if (!active) return

@@ -126,7 +126,7 @@ function validatePersonalization(body) {
   }
 }
 
-export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProduction, env = process.env }) {
+export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProduction, env = process.env, getDatabase = getSupabaseClient }) {
   const syncPay = createSyncPayClient(env)
 
   function requireOrigin(request, response) {
@@ -137,10 +137,29 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
 
   function database(response) {
     try {
-      return getSupabaseClient(env)
+      return getDatabase(env)
     } catch {
       sendJson(response, 503, { error: 'Checkout temporariamente indisponível.' })
       return null
+    }
+  }
+
+  async function checkoutTablesReady() {
+    let timeout
+    try {
+      const db = getDatabase(env)
+      const check = Promise.all([
+        db.from('store_orders').select('id').limit(0),
+        db.from('syncpay_store_events').select('event_id').limit(0),
+      ]).then((results) => results.every(({ error }) => !error))
+      return await Promise.race([
+        check,
+        new Promise((resolve) => { timeout = setTimeout(() => resolve(false), 4_000) }),
+      ])
+    } catch {
+      return false
+    } finally {
+      clearTimeout(timeout)
     }
   }
 
@@ -495,7 +514,13 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
   async function handle(request, response, url) {
     const { pathname } = url
     if (pathname === '/api/checkout/status' && request.method === 'GET') {
-      sendJson(response, 200, { enabled: checkoutIsEnabled(env, syncPay), paymentMethod: 'pix' })
+      const configured = checkoutIsEnabled(env, syncPay)
+      const databaseReady = configured ? await checkoutTablesReady() : null
+      sendJson(response, 200, {
+        enabled: configured && databaseReady === true,
+        paymentMethod: 'pix',
+        databaseReady,
+      })
       return true
     }
     if (pathname === '/api/checkout/pix' && request.method === 'POST') return handleCreatePix(request, response)
