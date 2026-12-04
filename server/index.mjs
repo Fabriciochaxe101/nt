@@ -201,7 +201,7 @@ const platformRouter = createPlatformRouter({
   isCheckoutEnabled: checkoutRouter.isEnabled,
 })
 
-const server = createServer(async (request, response) => {
+const handleRequest = async (request, response) => {
   try {
     securityHeaders(response)
     const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`)
@@ -280,9 +280,14 @@ const server = createServer(async (request, response) => {
     if (!response.headersSent) sendJson(response, 500, { error: 'Erro interno do servidor.' })
     else response.destroy()
   }
-})
+}
 
-const port = Number(process.env.PORT ?? 3001)
-server.listen(port, '0.0.0.0', () => {
-  console.log(`Noel Mágico API listening on port ${port}. Admin auth ${authConfigured ? 'configured' : 'not configured'}.`)
-})
+export default handleRequest
+
+if (!process.env.VERCEL) {
+  const port = Number(process.env.PORT ?? 3001)
+  const server = createServer(handleRequest)
+  server.listen(port, '0.0.0.0', () => {
+    console.log(`Noel Mágico API listening on port ${port}. Admin auth ${authConfigured ? 'configured' : 'not configured'}.`)
+  })
+}
