@@ -189,12 +189,12 @@ const checkoutHandler = createCheckoutRouter({
   },
 })
 
-async function submitCheckout(customer, suffix) {
+async function submitCheckout(customer, suffix, personalization = {}) {
   checkoutRequestBody = {
     idempotencyKey: `00000000-0000-4000-8000-${suffix.padStart(12, '0')}`,
     productSlug: 'video-papai-noel',
     customer,
-    personalization: { childName: 'Lia', pronunciation: '', age: 5, achievements: '', scenario: '' },
+    personalization: { childName: 'Lia', pronunciation: '', age: 5, achievements: '', interests: '', specialMessage: '', scenario: '', ...personalization },
     parentalConsent: true,
   }
   const response = { headers: {}, setHeader(name, value) { this.headers[name] = value } }
@@ -208,11 +208,33 @@ async function submitCheckout(customer, suffix) {
 
 await submitCheckout({ name: 'Ana Silva', document: '52998224725' }, '1')
 await submitCheckout({ name: 'Ana Silva', document: '52998224725', email: 'ANA@example.com', phone: '(11) 99999-8888' }, '2')
-assert.deepEqual(syncPayCustomers, [
+await submitCheckout({ name: 'Ana Silva', document: '52998224725' }, '3', { achievements: 'Aprendeu a andar de bicicleta' })
+await submitCheckout({ name: 'Ana Silva', document: '52998224725' }, '4', { interests: 'Gosta de dinossauros' })
+await submitCheckout({ name: 'Ana Silva', document: '52998224725' }, '5', { specialMessage: 'Continue sendo gentil' })
+await submitCheckout({ name: 'Ana Silva', document: '52998224725' }, '6', { achievements: 'Aprendeu a andar', interests: 'Gosta de dinossauros' })
+await submitCheckout({ name: 'Ana Silva', document: '52998224725' }, '7', {
+  achievements: 'Aprendeu a andar',
+  interests: 'Gosta de dinossauros',
+  specialMessage: 'Continue sendo gentil',
+})
+assert.deepEqual(syncPayCustomers.slice(0, 2), [
   { name: 'Ana Silva', document: '52998224725' },
   { name: 'Ana Silva', document: '52998224725', email: 'ana@example.com', phone: '11999998888' },
 ])
-assert.deepEqual(insertedCheckoutOrders.map(({ customer_email }) => customer_email), [null, null])
+assert.deepEqual(insertedCheckoutOrders.map(({ customer_email }) => customer_email), Array(7).fill(null))
+assert.deepEqual(insertedCheckoutOrders.map(({ personalization }) => ({
+  achievements: personalization.achievements,
+  interests: personalization.interests,
+  specialMessage: personalization.specialMessage,
+})), [
+  { achievements: '', interests: '', specialMessage: '' },
+  { achievements: '', interests: '', specialMessage: '' },
+  { achievements: 'Aprendeu a andar de bicicleta', interests: '', specialMessage: '' },
+  { achievements: '', interests: 'Gosta de dinossauros', specialMessage: '' },
+  { achievements: '', interests: '', specialMessage: 'Continue sendo gentil' },
+  { achievements: 'Aprendeu a andar', interests: 'Gosta de dinossauros', specialMessage: '' },
+  { achievements: 'Aprendeu a andar', interests: 'Gosta de dinossauros', specialMessage: 'Continue sendo gentil' },
+])
 
 const rawBody = '{"event":"transaction.updated"}'
 const timestamp = Math.floor(Date.now() / 1000)

@@ -122,6 +122,8 @@ function validatePersonalization(body) {
     pronunciation: cleanText(source.pronunciation ?? '', 60),
     age,
     achievements: cleanText(source.achievements ?? '', 220),
+    interests: cleanText(source.interests ?? '', 220),
+    specialMessage: cleanText(source.specialMessage ?? '', 220),
     scenario,
   }
 }
