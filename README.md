@@ -117,7 +117,7 @@ Segredos ficam apenas no `.env` do servidor, ignorado pelo Git. Nunca use prefix
 
 Para testar login local, configure `ADMIN_EMAIL` e `ADMIN_PASSWORD_HASH` em `.env`; `npm run dev` inicia web e API. Para servir a build e a API no mesmo host, execute `npm run build` e `npm start`.
 
-Em produção, configure `NODE_ENV=production`, `PORT`, `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH` e `PUBLIC_ORIGIN` com a origem HTTPS exata. Cookie exige HTTPS. Sessão administrativa e rate limits ficam em memória e reinicializações encerram sessões; múltiplas instâncias exigem armazenamento compartilhado.
+Em produção, configure `NODE_ENV=production`, `PORT`, `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH` e `PUBLIC_ORIGIN` com a origem HTTPS exata. Cookie exige HTTPS. Sessões usam assinatura stateless, expiram após 2 horas e funcionam entre instâncias; trocar `ADMIN_PASSWORD_HASH` invalida sessões existentes. Rate limits de login ficam em memória.
 
 Para configurar SyncPay, guarde `SYNCPAY_CLIENT_ID` e `SYNCPAY_CLIENT_SECRET` somente no `.env` do servidor. Defina `PUBLIC_ORIGIN` com a origem HTTPS exata. Cada cobrança envia `webhook_url` individual; o callback antigo não é confiável por si só, então o servidor consulta a transação autenticada na API e confere referência, descrição, moeda e valor. Não é necessário cadastrar webhook no painel nem definir `SYNCPAY_WEBHOOK_SECRET`. Aplique `supabase/migrations/20261201000100_syncpay_store_checkout.sql` após as migrations anteriores. Teste em ambiente isolado; depois habilite `SYNCPAY_ENABLED=true`.
 

@@ -234,7 +234,7 @@ function validateTextTemplate(value) {
   return !/[{}]/.test(stripped) && placeholders.every((key) => templateVariables.has(key))
 }
 
-export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdminSession, isProduction, isCheckoutEnabled = () => false, env = process.env }) {
+export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdminSession, isProduction, isCheckoutEnabled = () => false, isCheckoutDatabaseReady = async () => false, env = process.env }) {
   const media = createMediaService(env)
   const voice = new ElevenLabsProvider(env)
 
@@ -1685,12 +1685,13 @@ export function createPlatformRouter({ sendJson, readJson, verifyOrigin, getAdmi
     if (pathname.startsWith('/api/admin/platform/')) {
       if (!requireAdmin(request, response)) return true
       if (pathname === '/api/admin/platform/status' && request.method === 'GET') {
+        const databaseReady = await isCheckoutDatabaseReady()
         sendJson(response, 200, {
-          supabase: getSupabaseConfigurationStatus(env),
+          supabase: { ...getSupabaseConfigurationStatus(env), databaseReady },
           cloudinary: media.isConfigured,
           elevenlabsCredentials: Boolean(env.ELEVENLABS_API_KEY?.trim()),
           voiceGeneration: voice.status,
-          checkout: isCheckoutEnabled() ? 'syncpay_pix' : 'disabled',
+          checkout: isCheckoutEnabled() && databaseReady ? 'syncpay_pix' : 'disabled',
         })
         return true
       }

@@ -11,7 +11,7 @@ type AdminSection = 'overview' | 'orders' | 'catalog' | 'customers' | 'tracking'
 type AdminIcon = ComponentType<LucideProps>
 const AdminStudio = lazy(() => import('./AdminStudio').then((module) => ({ default: module.AdminStudio })))
 type PlatformStatus = {
-  supabase: { configured: boolean; publishableConfigured?: boolean; keysHaveExpectedRoles?: boolean; projectMatches: boolean | null }
+  supabase: { configured: boolean; publishableConfigured?: boolean; keysHaveExpectedRoles?: boolean; projectMatches: boolean | null; databaseReady?: boolean }
   cloudinary: boolean
   elevenlabsCredentials: boolean
   voiceGeneration: string
@@ -158,17 +158,7 @@ function AdminDashboard({ email, onLogout }: { email: string; onLogout: () => vo
     return () => { active = false }
   }, [])
 
-  const integrationMessage = platform?.supabase.keysHaveExpectedRoles === false
-    ? 'As chaves Supabase não possuem papéis anon/service_role esperados; acesso permanece bloqueado.'
-    : platform?.supabase.configured && !platform.supabase.projectMatches
-    ? platform.supabase.projectMatches === false
-      ? 'As chaves Supabase pertencem a outro projeto; dados operacionais permanecem bloqueados.'
-      : 'A chave Supabase não informa emissor verificável; conexão real ainda não foi validada.'
-    : !platform?.supabase.configured
-      ? 'Supabase ainda não configurado; painel não mostra dados operacionais.'
-      : !metrics
-        ? 'Banco configurado; métricas aguardam migration aplicada e acesso validado.'
-        : 'Dados agregados carregados do banco pelo backend.'
+  const integrationMessage = getIntegrationMessage(platform, metrics)
 
   const logout = async () => {
     setLoggingOut(true)
@@ -192,14 +182,14 @@ function AdminDashboard({ email, onLogout }: { email: string; onLogout: () => vo
         <nav className="admin-nav" aria-label="Seções do painel">
           {navigation.map(({ id, label, icon: Icon }) => <button key={id} type="button" className={section === id ? 'admin-nav-item active' : 'admin-nav-item'} onClick={() => setSection(id)}><Icon size={17} /><span>{label}</span>{id === 'catalog' && <span className="admin-nav-count">{products.length}</span>}</button>)}
         </nav>
-        <div className="admin-sidebar-status"><span className="offline-dot" /><div><b>Sessão protegida</b><span>Dados operacionais pendentes</span></div></div>
+        <div className="admin-sidebar-status"><span className={platform?.supabase.databaseReady ? 'online-dot' : 'offline-dot'} /><div><b>Sessão protegida</b><span>{platform?.supabase.databaseReady ? 'Supabase conectado' : 'Verificando integração'}</span></div></div>
         <Link className="admin-back-link" to="/"><ArrowLeft size={15} /> Voltar ao site</Link>
       </aside>
 
       <main className="admin-main">
-        <header className="admin-topbar"><div><span className="eyebrow">NOEL MÁGICO · ADMINISTRAÇÃO</span><h1>{pageTitles[section]}</h1></div><div className="admin-top-actions"><span className="admin-top-status"><span className="offline-dot" /> {metrics ? 'Dados reais conectados' : 'Integração operacional pendente'}</span><button type="button" className="admin-logout" onClick={logout} disabled={loggingOut}>{loggingOut ? 'Saindo…' : `Sair · ${email}`} <ArrowLeft size={14} /></button></div></header>
+        <header className="admin-topbar"><div><span className="eyebrow">NOEL MÁGICO · ADMINISTRAÇÃO</span><h1>{pageTitles[section]}</h1></div><div className="admin-top-actions"><span className="admin-top-status"><span className={platform?.supabase.databaseReady ? 'online-dot' : 'offline-dot'} /> {platform?.supabase.databaseReady ? 'Supabase conectado' : 'Integração operacional pendente'}</span><button type="button" className="admin-logout" onClick={logout} disabled={loggingOut}>{loggingOut ? 'Saindo…' : `Sair · ${email}`} <ArrowLeft size={14} /></button></div></header>
         {logoutError && <div className="admin-login-notice error" role="alert">{logoutError}</div>}
-        <div className="admin-security-alert" role="status"><ShieldAlert size={21} /><div><b>{platform?.checkout === 'syncpay_pix' ? 'Checkout Pix SyncPay habilitado; produção automática ainda não está conectada.' : 'Checkout Pix e geração seguem desabilitados.'}</b><p>{integrationMessage}</p></div></div>
+        <div className="admin-security-alert" role="status"><ShieldAlert size={21} /><div><b>{!platform ? 'Verificando integrações…' : platform.checkout === 'syncpay_pix' ? 'Checkout Pix habilitado; produção e envio dos vídeos são manuais.' : 'Checkout Pix indisponível; confira configuração SyncPay e acesso ao banco.'}</b><p>{integrationMessage}</p></div></div>
         {section === 'overview' && <OverviewSection onOpen={setSection} metrics={metrics} />}
         {section === 'catalog' && <CatalogSection />}
         {['orders', 'characters', 'voices', 'media', 'templates', 'production', 'costs'].includes(section)
@@ -214,6 +204,30 @@ function AdminDashboard({ email, onLogout }: { email: string; onLogout: () => vo
       </main>
     </div>
   )
+}
+
+function getIntegrationMessage(platform: PlatformStatus | null, metrics: DashboardMetrics | null) {
+  if (!platform) return 'Verificando conexão com Supabase e SyncPay.'
+  const supabase = platform.supabase
+  if (!supabase.configured) return 'Supabase ainda não configurado; painel não mostra dados operacionais.'
+  if (supabase.databaseReady === false) {
+    return 'Supabase configurado, mas leitura das tabelas do checkout falhou. Confira credenciais e migrations de produção.'
+  }
+  if (supabase.databaseReady === true) {
+    if (platform.checkout !== 'syncpay_pix') {
+      return 'Supabase conectado; Pix exige SYNCPAY_ENABLED=true, credenciais SyncPay e PUBLIC_ORIGIN.'
+    }
+    return metrics
+      ? 'Supabase conectado; dados do painel carregados.'
+      : 'Supabase conectado e tabelas Pix acessíveis; métricas exigem as migrations da plataforma.'
+  }
+  if (supabase.keysHaveExpectedRoles === false) {
+    return 'As chaves Supabase não possuem papéis anon/service_role esperados; acesso permanece bloqueado.'
+  }
+  if (supabase.projectMatches === false) {
+    return 'As chaves Supabase pertencem a outro projeto; dados operacionais permanecem bloqueados.'
+  }
+  return 'Banco configurado; conexão real aguarda validação.'
 }
 
 function OverviewSection({ onOpen, metrics: dashboardMetrics }: { onOpen: (section: AdminSection) => void; metrics: DashboardMetrics | null }) {

@@ -630,6 +630,7 @@
 .admin-sidebar-status b { color: #edf0e9; font-size: 10px; }
 .admin-sidebar-status span:last-child { color: #aab5a8; font-size: 9px; }
 .offline-dot { width: 8px; height: 8px; flex: none; display: inline-block; border-radius: 50%; background: #d59a70; box-shadow: 0 0 0 3px rgba(213, 154, 112, .13); }
+.online-dot { width: 8px; height: 8px; flex: none; display: inline-block; border-radius: 50%; background: #5c9b70; box-shadow: 0 0 0 3px rgba(92, 155, 112, .15); }
 .admin-back-link { min-height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 10px; color: #c6d0c4; font-size: 11px; text-decoration: none; }
 .admin-back-link:hover { color: #fff5df; }
 .admin-main { min-width: 0; padding: 29px clamp(21px, 4vw, 55px) 18px; }

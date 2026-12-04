@@ -532,5 +532,9 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
     return false
   }
 
-  return { handle, isEnabled: () => checkoutIsEnabled(env, syncPay) }
+  return {
+    handle,
+    isEnabled: () => checkoutIsEnabled(env, syncPay),
+    isDatabaseReady: checkoutTablesReady,
+  }
 }

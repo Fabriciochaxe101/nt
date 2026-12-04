@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
-import { scrypt, timingSafeEqual, randomBytes } from 'node:crypto'
+import { scrypt, timingSafeEqual, randomBytes, createHmac } from 'node:crypto'
 import { promisify } from 'node:util'
 import { extname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +11,6 @@ import { createPlatformRouter } from './platform.mjs'
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const dist = resolve(root, 'dist')
 const sessionDurationMs = 2 * 60 * 60 * 1000
-const sessions = new Map()
 const loginAttempts = new Map()
 const scryptAsync = promisify(scrypt)
 
@@ -64,15 +63,29 @@ function parseCookies(request) {
   }).filter(([name]) => name))
 }
 
+function signAdminSession(payload) {
+  return createHmac('sha256', process.env.ADMIN_PASSWORD_HASH ?? '').update(payload).digest()
+}
+
 function getSession(request) {
   const token = parseCookies(request)[cookieName]
-  const session = token ? sessions.get(token) : undefined
-  if (!session) return null
-  if (session.expiresAt <= Date.now()) {
-    sessions.delete(token)
+  if (!authConfigured || !token || token.length > 2048) return null
+
+  const [payload, signature, ...extra] = token.split('.')
+  if (!payload || !signature || extra.length) return null
+
+  try {
+    const actualSignature = Buffer.from(signature, 'base64url')
+    const expectedSignature = signAdminSession(payload)
+    if (actualSignature.length !== expectedSignature.length || !timingSafeEqual(actualSignature, expectedSignature)) return null
+
+    const session = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    if (session.email !== adminEmail || !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= Date.now()
+        || typeof session.nonce !== 'string' || !/^[a-f\d]{32}$/i.test(session.nonce)) return null
+    return { token, session }
+  } catch {
     return null
   }
-  return { token, session }
 }
 
 function setSessionCookie(response, token) {
@@ -199,6 +212,7 @@ const platformRouter = createPlatformRouter({
   getAdminSession: getSession,
   isProduction,
   isCheckoutEnabled: checkoutRouter.isEnabled,
+  isCheckoutDatabaseReady: checkoutRouter.isDatabaseReady,
 })
 
 const handleRequest = async (request, response) => {
@@ -238,11 +252,13 @@ const handleRequest = async (request, response) => {
       }
 
       loginAttempts.delete(ip)
-      for (const [token, session] of sessions) {
-        if (session.expiresAt <= Date.now()) sessions.delete(token)
+      const session = {
+        email: adminEmail,
+        expiresAt: Date.now() + sessionDurationMs,
+        nonce: randomBytes(16).toString('hex'),
       }
-      const token = randomBytes(32).toString('hex')
-      sessions.set(token, { email: adminEmail, expiresAt: Date.now() + sessionDurationMs })
+      const payload = Buffer.from(JSON.stringify(session)).toString('base64url')
+      const token = `${payload}.${signAdminSession(payload).toString('base64url')}`
       setSessionCookie(response, token)
       sendJson(response, 200, { authenticated: true, email: adminEmail })
     } catch (error) {
@@ -256,8 +272,6 @@ const handleRequest = async (request, response) => {
       sendJson(response, 403, { error: 'Origem não autorizada.' })
       return
     }
-    const current = getSession(request)
-    if (current) sessions.delete(current.token)
     clearSessionCookie(response)
     sendJson(response, 200, { authenticated: false })
       return
