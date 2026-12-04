@@ -535,7 +535,6 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
       <div className="checkout-shell">
         <div className="checkout-main">
           <span className="eyebrow">PAGAMENTO SEGURO · PIX</span>
-          <h1>Sua surpresa<br /><em>merece um final seguro.</em></h1>
           {payment ? (
             <div className="pix-payment-panel">
               <div className={paymentConfirmed ? 'checkout-status payment-status-success' : paymentFailed ? 'checkout-status payment-status-error' : 'checkout-status'}>
@@ -576,7 +575,6 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
         <aside className="checkout-summary">
           <span className="eyebrow">RESUMO DA EXPERIÊNCIA</span>
            {checkoutProduct && (draft || (payment && paymentVerified)) ? <><div className="checkout-product"><img src={checkoutProduct.image} alt="" /><div><b>{checkoutProduct.shortName}</b><span>{draft ? (draft.childName.trim() ? `Para ${draft.childName}` : 'Sem nome informado') : `Pedido ${payment?.orderId}`}</span></div></div><div className="summary-divider" /><div className="summary-line"><span>Experiência digital</span><span>{formatPrice(payment?.amountCents ? payment.amountCents / 100 : checkoutProduct.price)}</span></div><div className="summary-total"><b>Total</b><strong>{formatPrice(payment?.amountCents ? payment.amountCents / 100 : checkoutProduct.price)}</strong></div></> : <><p className="no-order-text">Não há experiência selecionada nesta sessão.</p><Link to="/experiencias" className="text-link">Escolher uma experiência <ArrowRight size={15} /></Link></>}
-          <div className="summary-safe"><ShieldCheck size={16} /><span>Pagamento Pix confirmado por webhook assinado da SyncPay.</span></div>
         </aside>
       </div>
     </section>
