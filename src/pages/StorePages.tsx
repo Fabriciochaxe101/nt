@@ -38,11 +38,11 @@ const exampleVideos = [
   { src: '/videos/papai-noel-colocando-presente-web.mp4', poster: '/images/papai-noel-casa-card.jpg', title: 'Papai Noel colocando um presente sob a árvore', className: 'example-video-gift' },
 ]
 
-const demoPreviewVideos = [
-  { src: '/videos/preview-demo-book-watermarked.mp4', title: 'Papai Noel lendo um livro' },
-  { src: '/videos/preview-demo-watermarked.mp4', title: 'Papai Noel acenando na oficina' },
-  { src: '/videos/preview-demo-gift-watermarked.mp4', title: 'Papai Noel colocando um presente sob a árvore' },
-]
+const demoPreviewVideos: Record<string, { src: string; title: string }> = {
+  'video-papai-noel': { src: '/videos/preview-demo-book-watermarked.mp4', title: 'Papai Noel lendo um livro' },
+  'video-papai-noel-em-casa': { src: '/videos/preview-demo-gift-watermarked.mp4', title: 'Papai Noel colocando um presente sob a árvore' },
+  'combo-natal-magico': { src: '/videos/preview-demo-book-watermarked.mp4', title: 'Papai Noel lendo um livro' },
+}
 
 export function HomePage() {
   return (
@@ -306,45 +306,44 @@ export function PreviewPage({ draft }: { draft: PersonalizationDraft | null }) {
   const product = products.find((item) => item.slug === draft.productSlug)
   if (!product) return <EmptyDraftPage />
 
-  const videoPreview = product.icon === 'video' || product.icon === 'gift'
+  const demoVideo = demoPreviewVideos[product.slug]
+  const videoPreview = Boolean(demoVideo)
   const name = draft.childName.trim() || 'meu querido'
   return (
     <section className="page-width inner-page preview-page">
       <div className="breadcrumb"><Link to="/">Início</Link><span>/</span><Link to="/experiencias">Experiências</Link><span>/</span><span>Prévia</span></div>
-      <div className="preview-heading"><span className="eyebrow">PASSO 2 DE 2 · CONFIRA COM CARINHO</span><h1>{videoPreview ? <>Assista às amostras<br /><em>da experiência em vídeo.</em></> : <>Uma mensagem<br /><em>quase pronta para o trenó.</em></>}</h1><p>{videoPreview ? 'Estes vídeos são demonstrativos, não foram personalizados e não são arquivos finais.' : 'Esta é uma simulação de roteiro, não um arquivo final de foto ou PDF.'}</p></div>
-      <div className="preview-layout">{videoPreview ? <DemoVideoPreview /> : <article className="letter-preview"><div className="letter-top"><span>✦ NOEL MÁGICO</span><span>UMA PRÉVIA ILUSTRATIVA</span></div><div className="letter-star">✦</div><p className="letter-greeting">Ho, ho, ho, {name}!</p><p>Recebi notícias muito especiais sobre você. {draft.achievements ? `Soube que ${draft.achievements.trim().replace(/[.!?]+$/, '')} — isso merece um sorriso bem grande.` : 'Soube que seu coração está cheio de curiosidade e coisas boas.'}</p><p>Continue espalhando gentileza por onde passar. Estarei torcendo por você neste Natal!</p><p className="letter-signoff">Com carinho e um abraço apertado,<br /><span>Papai Noel</span></p><div className="letter-bottom"><span>NATAL 2026</span><span>PRÉVIA · NÃO É UM ARQUIVO FINAL</span></div></article>}
+      <div className="preview-heading"><span className="eyebrow">PASSO 2 DE 2 · CONFIRA COM CARINHO</span><h1>{videoPreview ? <>Assista à amostra<br /><em>da experiência em vídeo.</em></> : <>Uma mensagem<br /><em>quase pronta para o trenó.</em></>}</h1><p>{videoPreview ? 'Este vídeo é uma amostra demonstrativa, não foi personalizado e não é o arquivo final.' : 'Esta é uma simulação de roteiro, não um arquivo final de foto ou PDF.'}</p></div>
+      <div className="preview-layout">{videoPreview && demoVideo ? <DemoVideoPreview video={demoVideo} /> : <article className="letter-preview"><div className="letter-top"><span>✦ NOEL MÁGICO</span><span>UMA PRÉVIA ILUSTRATIVA</span></div><div className="letter-star">✦</div><p className="letter-greeting">Ho, ho, ho, {name}!</p><p>Recebi notícias muito especiais sobre você. {draft.achievements ? `Soube que ${draft.achievements.trim().replace(/[.!?]+$/, '')} — isso merece um sorriso bem grande.` : 'Soube que seu coração está cheio de curiosidade e coisas boas.'}</p><p>Continue espalhando gentileza por onde passar. Estarei torcendo por você neste Natal!</p><p className="letter-signoff">Com carinho e um abraço apertado,<br /><span>Papai Noel</span></p><div className="letter-bottom"><span>NATAL 2026</span><span>PRÉVIA · NÃO É UM ARQUIVO FINAL</span></div></article>}
         <aside className="preview-aside"><div className="preview-summary"><span className="eyebrow">SUA EXPERIÊNCIA</span><div className="preview-product-row"><img src={product.image} alt="" /><div><b>{product.shortName}</b><span>{formatPrice(product.price)}</span></div></div><div className="summary-divider" /><p><Check size={15} /> Prévia ilustrativa no navegador</p><p><LockKeyhole size={15} /> Dados de compra enviados somente no checkout</p><p><Clock3 size={15} /> Produção após confirmação do pagamento</p></div><Link className="button button-green preview-continue" to="/checkout">Continuar para pagamento Pix <ArrowRight size={16} /></Link><Link className="back-link" to={`/personalizar/${product.slug}`}><ArrowLeft size={14} /> Voltar e editar</Link></aside></div>
     </section>
   )
 }
 
-function DemoVideoPreview() {
+function DemoVideoPreview({ video }: { video: { src: string; title: string } }) {
   return (
     <div className="video-preview-gallery">
-      {demoPreviewVideos.map((video) => (
-        <figure className="video-preview-card" key={video.src}>
-          <div className="video-preview-frame">
-            <video
-              autoPlay
-              controls={false}
-              controlsList="nodownload nofullscreen noremoteplayback"
-              disablePictureInPicture
-              disableRemotePlayback
-              loop
-              muted
-              playsInline
-              preload="metadata"
-              aria-label={`Amostra demonstrativa: ${video.title}`}
-              onContextMenu={(event) => event.preventDefault()}
-            >
-              <source src={video.src} type="video/mp4" />
-              Seu navegador não suporta reprodução de vídeo.
-            </video>
-            <div className="video-preview-watermark" aria-hidden="true"><span>DEMONSTRAÇÃO</span></div>
-            <span className="video-preview-badge">AMOSTRA</span>
-          </div>
-        </figure>
-      ))}
+      <figure className="video-preview-card">
+        <div className="video-preview-frame">
+          <video
+            autoPlay
+            controls={false}
+            controlsList="nodownload nofullscreen noremoteplayback"
+            disablePictureInPicture
+            disableRemotePlayback
+            loop
+            muted
+            playsInline
+            preload="metadata"
+            aria-label={`Amostra demonstrativa: ${video.title}`}
+            onContextMenu={(event) => event.preventDefault()}
+          >
+            <source src={video.src} type="video/mp4" />
+            Seu navegador não suporta reprodução de vídeo.
+          </video>
+          <div className="video-preview-watermark" aria-hidden="true"><span>DEMONSTRAÇÃO</span></div>
+          <span className="video-preview-badge">AMOSTRA</span>
+        </div>
+      </figure>
     </div>
   )
 }

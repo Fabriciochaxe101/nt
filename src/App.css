@@ -254,8 +254,8 @@
 
 .preview-heading { margin-bottom: 28px; }
 .preview-layout { display: grid; grid-template-columns: minmax(0, 1fr) 290px; align-items: start; gap: 30px; }
-.video-preview-gallery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-content: start; gap: 14px; }
-.video-preview-card { min-width: 0; margin: 0; }
+.video-preview-gallery { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; align-content: start; gap: 14px; }
+.video-preview-card { width: 100%; max-width: 360px; min-width: 0; margin: 0; }
 .video-preview-frame { position: relative; width: 100%; aspect-ratio: 9 / 16; overflow: hidden; border: 1px solid #d9cfb9; border-radius: 12px; background: #172d24; box-shadow: 0 14px 34px rgba(33, 51, 38, .16); }
 .video-preview-frame video { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover; }
 .video-preview-watermark { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; pointer-events: none; }
