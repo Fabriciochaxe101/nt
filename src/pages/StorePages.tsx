@@ -560,14 +560,14 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
               <h2>Dados de quem está comprando</h2>
               <div className="checkout-fields">
                 <label className="field field-wide">Nome completo<input required autoComplete="name" maxLength={160} value={customer.name} onChange={(event) => updateCustomer('name', event.target.value)} /></label>
-                <label className="field">E-mail<input required type="email" autoComplete="email" maxLength={254} value={customer.email} onChange={(event) => updateCustomer('email', event.target.value)} /></label>
+                <label className="field">E-mail (opcional)<input type="email" autoComplete="email" maxLength={254} value={customer.email} onChange={(event) => updateCustomer('email', event.target.value)} /></label>
                 <label className="field">CPF<input required inputMode="numeric" autoComplete="off" maxLength={14} value={customer.document} onChange={(event) => updateCustomer('document', event.target.value)} placeholder="000.000.000-00" /></label>
-                <label className="field field-wide">Celular com DDD<input required type="tel" inputMode="tel" autoComplete="tel" maxLength={20} value={customer.phone} onChange={(event) => updateCustomer('phone', event.target.value)} placeholder="(11) 99999-9999" /></label>
+                <label className="field field-wide">Celular com DDD (opcional)<input type="tel" inputMode="tel" autoComplete="tel" maxLength={20} value={customer.phone} onChange={(event) => updateCustomer('phone', event.target.value)} placeholder="(11) 99999-9999" /></label>
               </div>
-              <label className="checkout-consent"><input type="checkbox" required checked={consent} onChange={(event) => setConsent(event.target.checked)} /><span>Confirmo que sou maior de 18 anos e responsável legal pela criança, ou tenho autorização para compartilhar estas informações. Autorizo o envio dos meus dados à SyncPay para processar o Pix.</span></label>
+              <label className="checkout-consent"><input type="checkbox" required checked={consent} onChange={(event) => setConsent(event.target.checked)} /><span>Sou adulto responsável e tenho autorização para fornecer as informações deste pedido.</span></label>
               {error && <p className="checkout-error" role="alert">{error}</p>}
               <button className="button button-green checkout-submit" type="submit" disabled={loading}>{loading ? 'Criando Pix…' : <>Gerar Pix de {formatPrice(product.price)} <ArrowRight size={16} /></>}</button>
-              <p className="checkout-privacy"><LockKeyhole size={14} /> Nome, CPF, e-mail e telefone serão enviados à SyncPay. Personalização será salva para processar o pedido.</p>
+              <p className="checkout-privacy"><LockKeyhole size={14} /> E-mail e celular são opcionais. Se informados, são enviados à SyncPay para processar o Pix e prestar suporte em caso de erro; não armazenamos esses contatos no nosso banco. Guardamos pedido e personalização para preparar o vídeo.</p>
             </form>
           )}
           {!payment && error && <p className="checkout-error" role="alert">{error}</p>}
@@ -616,7 +616,7 @@ export function LegalPage({ type }: { type: 'terms' | 'privacy' }) {
           <p>As informações de personalização são usadas apenas para preparar a experiência solicitada e atender ao pedido. Não são usadas nesta versão para publicidade comportamental.</p>
           <h2>3. Pagamentos e prestadores</h2>
           <p>Quando o checkout estiver habilitado, a SyncPay processará a cobrança Pix. O servidor consulta a transação junto ao provedor antes de atualizar o status do pedido; uma notificação recebida, isoladamente, não confirma o pagamento.</p>
-          <p>O banco de dados do serviço guarda as informações necessárias para manter o pedido, seu status e sua personalização. Prestadores envolvidos recebem apenas as informações necessárias à função contratada e também podem aplicar suas próprias políticas de privacidade.</p>
+          <p>O banco de dados guarda o pedido, o status do pagamento e a personalização necessários para preparar o vídeo. E-mail e celular são opcionais; se informados, são enviados à SyncPay, mas não ficam armazenados no banco da Noel Mágico. Prestadores podem aplicar suas próprias políticas de privacidade.</p>
           <h2>4. Fotografias e informações de crianças</h2>
           <p>Nesta versão, selecionar uma fotografia não envia o arquivo ao servidor. Experiências que dependem do envio de uma foto não devem ser contratadas até que esse recurso esteja disponível e suas condições sejam informadas.</p>
           <p>O serviço é destinado à contratação por adultos responsáveis. A pessoa adulta deve ter autorização para fornecer informações relacionadas a crianças, limitar o conteúdo ao necessário e evitar informações sensíveis.</p>

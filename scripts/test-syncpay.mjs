@@ -151,6 +151,69 @@ assert.deepEqual(unavailableDatabaseStatus, {
   body: { enabled: false, paymentMethod: 'pix', databaseReady: false },
 })
 
+let checkoutRequestBody
+let fakeOrderNumber = 0
+const insertedCheckoutOrders = []
+const syncPayCustomers = []
+const checkoutHandler = createCheckoutRouter({
+  sendJson: (response, statusCode, body) => Object.assign(response, { statusCode, body }),
+  readJson: async () => checkoutRequestBody,
+  verifyOrigin: () => true,
+  isProduction: false,
+  env: checkoutEnv,
+  getDatabase: () => ({
+    from: (table) => {
+      assert.equal(table, 'store_orders')
+      return {
+        select: () => ({ eq() { return this }, maybeSingle: async () => ({ data: null, error: null }) }),
+        insert: (order) => {
+          insertedCheckoutOrders.push(order)
+          fakeOrderNumber += 1
+          const id = `fake-order-${fakeOrderNumber}`
+          const publicId = String(fakeOrderNumber).padStart(32, '0')
+          return { select: () => ({ single: async () => ({ data: { id, public_id: publicId }, error: null }) }) }
+        },
+        update: () => ({
+          eq() { return this },
+          select: () => ({ maybeSingle: async () => ({ data: { id: `fake-order-${fakeOrderNumber}` }, error: null }) }),
+        }),
+      }
+    },
+  }),
+  syncPayClient: {
+    isConfigured: true,
+    createPixCharge: async ({ customer }) => {
+      syncPayCustomers.push(customer)
+      return { identifier: '3df0319d-ecf7-455a-84c4-070aee2779c1', pixCode: '000201pix-code-test' }
+    },
+  },
+})
+
+async function submitCheckout(customer, suffix) {
+  checkoutRequestBody = {
+    idempotencyKey: `00000000-0000-4000-8000-${suffix.padStart(12, '0')}`,
+    productSlug: 'video-papai-noel',
+    customer,
+    personalization: { childName: 'Lia', pronunciation: '', age: 5, achievements: '', scenario: '' },
+    parentalConsent: true,
+  }
+  const response = { headers: {}, setHeader(name, value) { this.headers[name] = value } }
+  assert.equal(await checkoutHandler.handle(
+    { method: 'POST', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+    response,
+    new URL('https://loja.example.com/api/checkout/pix'),
+  ), true)
+  assert.equal(response.statusCode, 201)
+}
+
+await submitCheckout({ name: 'Ana Silva', document: '52998224725' }, '1')
+await submitCheckout({ name: 'Ana Silva', document: '52998224725', email: 'ANA@example.com', phone: '(11) 99999-8888' }, '2')
+assert.deepEqual(syncPayCustomers, [
+  { name: 'Ana Silva', document: '52998224725' },
+  { name: 'Ana Silva', document: '52998224725', email: 'ana@example.com', phone: '11999998888' },
+])
+assert.deepEqual(insertedCheckoutOrders.map(({ customer_email }) => customer_email), [null, null])
+
 const rawBody = '{"event":"transaction.updated"}'
 const timestamp = Math.floor(Date.now() / 1000)
 const signature = createHmac('sha256', env.SYNCPAY_WEBHOOK_SECRET)

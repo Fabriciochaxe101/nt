@@ -126,8 +126,8 @@ function validatePersonalization(body) {
   }
 }
 
-export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProduction, env = process.env, getDatabase = getSupabaseClient }) {
-  const syncPay = createSyncPayClient(env)
+export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProduction, env = process.env, getDatabase = getSupabaseClient, syncPayClient = createSyncPayClient(env) }) {
+  const syncPay = syncPayClient
 
   function requireOrigin(request, response) {
     if (verifyOrigin(request)) return true
@@ -191,13 +191,17 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
       personalization = validatePersonalization(body)
 
       const document = typeof body.customer?.document === 'string' ? body.customer.document.replace(/\D/g, '') : ''
-      const phone = typeof body.customer?.phone === 'string' ? body.customer.phone.replace(/\D/g, '') : ''
-      const email = cleanText(body.customer?.email ?? '', 254, { required: true }).toLowerCase()
+      const email = cleanText(body.customer?.email ?? '', 254).toLowerCase()
       const name = cleanText(body.customer?.name ?? '', 160, { required: true })
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !isValidCpf(document) || !/^\d{10,13}$/.test(phone)) {
-        throw Object.assign(new Error('Confira e-mail, CPF e telefone.'), { statusCode: 400 })
+      const phoneInput = cleanText(body.customer?.phone ?? '', 20)
+      const phone = phoneInput.replace(/\D/g, '')
+      if ((email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+          || !isValidCpf(document) || (phoneInput && !/^\d{10,13}$/.test(phone))) {
+        throw Object.assign(new Error('Confira CPF e os dados de contato informados.'), { statusCode: 400 })
       }
-      customer = { name, email, document, phone }
+      customer = { name, document }
+      if (email) customer.email = email
+      if (phone) customer.phone = phone
     } catch (error) {
       sendJson(response, error.statusCode ?? 400, { error: error.statusCode ? error.message : 'Dados inválidos.' })
       return true
@@ -240,7 +244,7 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
       product_name: product.name,
       amount_cents: product.amountCents,
       payment_status: 'creating',
-      customer_email: customer.email,
+      customer_email: null,
       personalization,
       parental_consent: true,
     }).select('id,public_id').single()
