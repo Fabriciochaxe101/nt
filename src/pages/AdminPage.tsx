@@ -7,7 +7,7 @@ import {
 import { Link } from 'react-router-dom'
 import { formatPrice, products } from '../data/products'
 
-type AdminSection = 'overview' | 'orders' | 'catalog' | 'customers' | 'tracking' | 'production' | 'payments' | 'settings' | 'characters' | 'voices' | 'media' | 'templates' | 'costs'
+type AdminSection = 'overview' | 'orders' | 'catalog' | 'customers' | 'tracking' | 'production' | 'payments' | 'settings' | 'characters' | 'voices' | 'media' | 'templates' | 'costs' | 'videos'
 type AdminIcon = ComponentType<LucideProps>
 const AdminStudio = lazy(() => import('./AdminStudio').then((module) => ({ default: module.AdminStudio })))
 type PlatformStatus = {
@@ -16,6 +16,8 @@ type PlatformStatus = {
   elevenlabsCredentials: boolean
   voiceGeneration: string
   checkout: string
+  renderWorkerOnline?: boolean
+  videoFulfillmentReady?: boolean
 }
 type DashboardMetrics = {
   orders: number
@@ -46,6 +48,7 @@ const navigation: { id: AdminSection; label: string; icon: AdminIcon }[] = [
   { id: 'voices', label: 'Vozes', icon: Mic2 },
   { id: 'media', label: 'Biblioteca de mídia', icon: HardDrive },
   { id: 'templates', label: 'Modelos e cenas', icon: Clapperboard },
+  { id: 'videos', label: 'Vídeos Personalizados', icon: Clapperboard },
   { id: 'production', label: 'Fila de produção', icon: Cog },
   { id: 'orders', label: 'Pedidos', icon: ShoppingBag },
   { id: 'costs', label: 'Custos', icon: CircleDollarSign },
@@ -63,6 +66,7 @@ const pageTitles: Record<AdminSection, string> = {
   voices: 'Voz oficial',
   media: 'Biblioteca de mídia',
   templates: 'Modelos e cenas',
+  videos: 'Vídeos Personalizados',
   costs: 'Custos de produção',
   customers: 'Clientes',
   tracking: 'Rastreamento',
@@ -189,12 +193,12 @@ function AdminDashboard({ email, onLogout }: { email: string; onLogout: () => vo
       <main className="admin-main">
         <header className="admin-topbar"><div><span className="eyebrow">NOEL MÁGICO · ADMINISTRAÇÃO</span><h1>{pageTitles[section]}</h1></div><div className="admin-top-actions"><span className="admin-top-status"><span className={platform?.supabase.databaseReady ? 'online-dot' : 'offline-dot'} /> {platform?.supabase.databaseReady ? 'Supabase conectado' : 'Integração operacional pendente'}</span><button type="button" className="admin-logout" onClick={logout} disabled={loggingOut}>{loggingOut ? 'Saindo…' : `Sair · ${email}`} <ArrowLeft size={14} /></button></div></header>
         {logoutError && <div className="admin-login-notice error" role="alert">{logoutError}</div>}
-        <div className="admin-security-alert" role="status"><ShieldAlert size={21} /><div><b>{!platform ? 'Verificando integrações…' : platform.checkout === 'syncpay_pix' ? 'Checkout Pix habilitado; produção e envio dos vídeos são manuais.' : 'Checkout Pix indisponível; confira configuração SyncPay e acesso ao banco.'}</b><p>{integrationMessage}</p></div></div>
+         <div className="admin-security-alert" role="status"><ShieldAlert size={21} /><div><b>{!platform ? 'Verificando integrações…' : platform.checkout === 'syncpay_pix' ? 'Checkout Pix habilitado; resultado só libera após revisão administrativa.' : 'Checkout Pix indisponível; confira configuração SyncPay e acesso ao banco.'}</b><p>{integrationMessage}</p></div></div>
         {section === 'overview' && <OverviewSection onOpen={setSection} metrics={metrics} />}
         {section === 'catalog' && <CatalogSection />}
-        {['orders', 'characters', 'voices', 'media', 'templates', 'production', 'costs'].includes(section)
-          && <Suspense fallback={<div className="admin-loading"><span className="loading-spinner" /> Carregando área administrativa…</div>}>
-            <AdminStudio section={section as 'orders' | 'characters' | 'voices' | 'media' | 'templates' | 'production' | 'costs'} />
+         {['orders', 'characters', 'voices', 'media', 'templates', 'production', 'costs', 'videos'].includes(section)
+           && <Suspense fallback={<div className="admin-loading"><span className="loading-spinner" /> Carregando área administrativa…</div>}>
+             <AdminStudio section={section as 'orders' | 'characters' | 'voices' | 'media' | 'templates' | 'production' | 'costs' | 'videos'} />
           </Suspense>}
         {section === 'customers' && <EmptySection icon={Users} title="Cadastro de clientes não disponível" copy="O checkout salva e-mail e personalização nos pedidos. Consulte esses dados somente na área protegida de pagamentos." />}
         {section === 'tracking' && <TrackingSection />}
@@ -217,9 +221,11 @@ function getIntegrationMessage(platform: PlatformStatus | null, metrics: Dashboa
     if (platform.checkout !== 'syncpay_pix') {
       return 'Supabase conectado; Pix exige SYNCPAY_ENABLED=true, credenciais SyncPay e PUBLIC_ORIGIN.'
     }
+    if (!platform.videoFulfillmentReady) return 'Migration de produção do vídeo ausente; checkout do Papai Noel permanece bloqueado.'
+    if (!platform.renderWorkerOnline) return 'Checkout conectado; worker FFmpeg offline. Pedidos ficam registrados para gestão manual.'
     return metrics
-      ? 'Supabase conectado; dados do painel carregados.'
-      : 'Supabase conectado e tabelas Pix acessíveis; métricas exigem as migrations da plataforma.'
+      ? 'Worker FFmpeg ativo; geração depende de ElevenLabs autorizado e termina em revisão administrativa.'
+      : 'Worker FFmpeg ativo; confira migrations da plataforma para carregar métricas.'
   }
   if (supabase.keysHaveExpectedRoles === false) {
     return 'As chaves Supabase não possuem papéis anon/service_role esperados; acesso permanece bloqueado.'
@@ -266,7 +272,7 @@ function PaymentsSection({ checkoutStatus }: { checkoutStatus?: string }) {
     return () => { active = false }
   }, [])
 
-  return <section className="admin-content"><div className="admin-section-heading"><div><span className="eyebrow">FINANCEIRO</span><h2>Pagamentos e pedidos Pix</h2><p>Confirmações chegam por callback individual e são verificadas na SyncPay.</p></div></div><div className="admin-integration-grid"><IntegrationCard name="SyncPay · Pix" status={checkoutStatus === 'syncpay_pix' ? 'Habilitado' : 'Desabilitado'} detail="Cobranças e confirmação por callback por pedido" /><IntegrationCard name="Produção de vídeos" status="Manual" detail="Confira pedidos pagos e envie o vídeo manualmente" /><IntegrationCard name="Reembolsos" status="Manual" detail="Solicite e acompanhe reembolsos no painel SyncPay" /></div><div className="admin-section-heading admin-store-orders-heading"><div><span className="eyebrow">VENDAS</span><h3>Pedidos da loja</h3></div><span className="admin-count-badge">{orders.length} pedidos</span></div>{error ? <div className="admin-info-box"><ShieldAlert size={17} /><span>{error}</span></div> : orders.length ? <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Pedido / SyncPay</th><th>Produto</th><th>Cliente e personalização</th><th>Status</th><th>Valor</th><th>Data</th></tr></thead><tbody>{orders.map((order) => <tr key={order.public_id}><td><b>{order.public_id}</b><small>{order.syncpay_reference_id ?? 'Cobrança em processamento'}</small></td><td>{order.product_name}</td><td><b>{order.customer_email || 'Contato não armazenado'}</b><details className="admin-order-personalization"><summary>Ver personalização</summary><dl>{Object.entries(order.personalization).filter(([, value]) => value !== null && value !== '').map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl></details></td><td>{order.payment_status}</td><td>{formatPrice(order.amount_cents / 100)}</td><td>{new Date(order.created_at).toLocaleString('pt-BR')}</td></tr>)}</tbody></table></div> : <div className="admin-empty-inline"><ShoppingBag size={18} /><span>Nenhum pedido Pix registrado.</span></div>}</section>
+  return <section className="admin-content"><div className="admin-section-heading"><div><span className="eyebrow">FINANCEIRO</span><h2>Pagamentos e pedidos Pix</h2><p>Confirmações chegam por callback individual e são verificadas na SyncPay.</p></div></div><div className="admin-integration-grid"><IntegrationCard name="SyncPay · Pix" status={checkoutStatus === 'syncpay_pix' ? 'Habilitado' : 'Desabilitado'} detail="Cobranças e confirmação por callback por pedido" /><IntegrationCard name="Produção de vídeos" status="Revisão admin" detail="Worker FFmpeg quando online; upload manual em Vídeos Personalizados" /><IntegrationCard name="Reembolsos" status="Manual" detail="Solicite e acompanhe reembolsos no painel SyncPay" /></div><div className="admin-section-heading admin-store-orders-heading"><div><span className="eyebrow">VENDAS</span><h3>Pedidos da loja</h3></div><span className="admin-count-badge">{orders.length} pedidos</span></div>{error ? <div className="admin-info-box"><ShieldAlert size={17} /><span>{error}</span></div> : orders.length ? <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Pedido / SyncPay</th><th>Produto</th><th>Cliente e personalização</th><th>Status</th><th>Valor</th><th>Data</th></tr></thead><tbody>{orders.map((order) => <tr key={order.public_id}><td><b>{order.public_id}</b><small>{order.syncpay_reference_id ?? 'Cobrança em processamento'}</small></td><td>{order.product_name}</td><td><b>{order.customer_email || 'Contato não armazenado'}</b><details className="admin-order-personalization"><summary>Ver personalização</summary><dl>{Object.entries(order.personalization).filter(([, value]) => value !== null && value !== '').map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl></details></td><td>{order.payment_status}</td><td>{formatPrice(order.amount_cents / 100)}</td><td>{new Date(order.created_at).toLocaleString('pt-BR')}</td></tr>)}</tbody></table></div> : <div className="admin-empty-inline"><ShoppingBag size={18} /><span>Nenhum pedido Pix registrado.</span></div>}</section>
 }
 
 function SettingsSection({ status }: { status: PlatformStatus | null }) {
@@ -274,7 +280,7 @@ function SettingsSection({ status }: { status: PlatformStatus | null }) {
     : status?.supabase.projectMatches === true ? 'Projeto validado'
     : status?.supabase.projectMatches === false ? 'Projeto incompatível'
       : status?.supabase.configured ? 'Validação pendente' : 'Pendente'
-  return <section className="admin-content"><div className="admin-section-heading"><div><span className="eyebrow">SISTEMA</span><h2>Configurações e provedores</h2><p>Segredos nunca devem ficar no navegador ou neste painel visual.</p></div></div><div className="admin-integration-grid"><IntegrationCard name="Supabase" status={databaseStatus} detail="PostgreSQL server-side; migration e RLS ainda precisam validação no projeto" /><IntegrationCard name="Fila FFmpeg" status="Worker separado" detail="PostgreSQL queue, leases, tentativas e saída privada" /><IntegrationCard name="Cloudinary" status={status?.cloudinary ? 'Credenciais presentes' : 'Pendente'} detail="Uploads privados autenticados; tokens temporários gerados no backend" /><IntegrationCard name="Voz ElevenLabs" status={status?.voiceGeneration ?? 'Pendente'} detail="Geração paga desativada; exige opt-in explícito e limite de caracteres" /></div><div className="admin-info-box"><LockKeyhole size={17} /><span>Chaves e credenciais ficam em variáveis de ambiente protegidas no servidor. Este painel não lê nem mostra segredos.</span></div></section>
+  return <section className="admin-content"><div className="admin-section-heading"><div><span className="eyebrow">SISTEMA</span><h2>Configurações e provedores</h2><p>Segredos nunca devem ficar no navegador ou neste painel visual.</p></div></div><div className="admin-integration-grid"><IntegrationCard name="Supabase" status={databaseStatus} detail="PostgreSQL server-side; migration e RLS ainda precisam validação no projeto" /><IntegrationCard name="Fila FFmpeg" status={status?.renderWorkerOnline ? 'Worker ativo' : 'Worker offline'} detail="Worker Node persistente; fila PostgreSQL e saída privada" /><IntegrationCard name="Cloudinary" status={status?.cloudinary ? 'Credenciais presentes' : 'Pendente'} detail="Uploads privados autenticados; tokens temporários gerados no backend" /><IntegrationCard name="Voz ElevenLabs" status={status?.voiceGeneration ?? 'Pendente'} detail="Begonsi / eleven_v4 exige credenciais e autorização explícita no servidor" /></div><div className="admin-info-box"><LockKeyhole size={17} /><span>Chaves e credenciais ficam em variáveis de ambiente protegidas no servidor. Este painel não lê nem mostra segredos.</span></div></section>
 }
 
 function IntegrationCard({ name, status, detail }: { name: string; status: string; detail: string }) {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, Eye, Plus, RefreshCw, Save, Upload, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, Eye, Plus, RefreshCw, Save, Upload, X } from 'lucide-react'
 
-type StudioSection = 'orders' | 'characters' | 'voices' | 'media' | 'templates' | 'production' | 'costs'
+type StudioSection = 'orders' | 'characters' | 'voices' | 'media' | 'templates' | 'production' | 'costs' | 'videos'
 type JsonObject = Record<string, unknown>
 type Product = { id: string; slug: string; name: string; status: string }
 type Voice = {
@@ -22,7 +22,7 @@ type Scene = {
   id: string; template_id: string; scene_order: number; name: string; scene_kind: string
   video_base_asset_id: string | null; duration_seconds: number; trim_start_seconds: number
   trim_end_seconds: number | null; customization_types: string[]; fixed_text: string | null
-  dynamic_text_template: string | null; fixed_audio_asset_id: string | null
+  dynamic_text_template: string | null; narration_template: string | null; fixed_audio_asset_id: string | null
   audio_settings: JsonObject; overlay_settings: JsonObject; transition_settings: JsonObject
   scene_status: string
 }
@@ -48,13 +48,24 @@ type ApiError = { error?: string }
 type UploadResponse = { id: string; category: string; access_level: string; resource_type: string; publicUrl?: string }
 type PreviewScene = {
   id: string; name: string; sceneKind: string; durationSeconds: number; videoUrl: string
-  audioUrl?: string; musicUrl?: string; dynamicTextTemplate: string | null; fixedText: string | null
+  audioUrl?: string; musicUrl?: string; dynamicTextTemplate: string | null; narrationTemplate?: string | null; fixedText: string | null
   overlaySettings: JsonObject; transitionSettings: JsonObject
 }
 type Storyboard = { template: { name: string; version: number; renderSettings: JsonObject }; scenes: PreviewScene[] }
+type VideoOrder = {
+  public_id: string; generation_id: string; generation_order_id: string | null
+  product_name: string; amount_cents: number; payment_status: string
+  production_status: string; production_progress: number; production_stage: string
+  production_error: string | null; final_asset_id: string | null
+  personalization: Record<string, string | number | null>; created_at: string
+}
+type OrderMedia = {
+  id: string; category: string; format: string; metadata: JsonObject
+  temporaryUrl: string | null; created_at: string
+}
 
-const variables = ['nome', 'idade', 'mensagem', 'conquista', 'presente', 'cidade'] as const
-const typeOptions = ['fixed', 'dynamic_audio', 'dynamic_text', 'dynamic_photo', 'lip_sync'] as const
+const variables = ['nome', 'idade', 'mensagem', 'conquista', 'presente', 'cidade', 'interesse'] as const
+const typeOptions = ['fixed', 'dynamic_audio', 'dynamic_text', 'dynamic_photo'] as const
 const categoryOptions = [
   ['character_reference', 'Referência de personagem'],
   ['template_cover', 'Capa pública'],
@@ -80,6 +91,26 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!response.ok) throw new Error(result.error || `Requisição falhou (${response.status}).`)
   return result
+}
+
+async function uploadAdminMedia(file: File, context: Record<string, string | number>) {
+  const signature = await api<{
+    cloudName: string; apiKey: string; resourceType: string; publicId: string
+    signature: string; params: Record<string, string | number | boolean>
+  }>('/api/admin/platform/media/sign', { method: 'POST', body: JSON.stringify(context) })
+  const form = new FormData()
+  form.set('file', file)
+  for (const [key, value] of Object.entries(signature.params)) form.set(key, String(value))
+  form.set('api_key', signature.apiKey)
+  form.set('signature', signature.signature)
+  const response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(signature.cloudName)}/${signature.resourceType}/upload`, {
+    method: 'POST', body: form,
+  })
+  const uploaded = await response.json() as { public_id?: string; error?: { message?: string } }
+  if (!response.ok || !uploaded.public_id) throw new Error(uploaded.error?.message ?? 'Upload no armazenamento não foi concluído.')
+  return api<UploadResponse>('/api/admin/platform/media/complete', {
+    method: 'POST', body: JSON.stringify({ ...context, publicId: uploaded.public_id }),
+  })
 }
 
 function useRemote<T>(path: string) {
@@ -262,17 +293,17 @@ function MediaPanel() {
     const form = new FormData(target)
     const file = form.get('file')
     if (!(file instanceof File) || !file.size) return
-    form.set('category', category)
+    const context: Record<string, string | number> = { category }
     if (category.startsWith('template_') && category !== 'marketing') {
       if (!selectedTemplate) throw new Error('Selecione um modelo rascunho.')
-      form.set('templateId', selectedTemplate.id)
-      form.set('version', String(selectedTemplate.version))
+      context.templateId = selectedTemplate.id
+      context.version = selectedTemplate.version
     }
     if (category === 'character_reference') {
       if (!characterId) throw new Error('Selecione um personagem rascunho.')
-      form.set('characterId', characterId)
+      context.characterId = characterId
     }
-    await action.run(() => api('/api/admin/platform/media', { method: 'POST', body: form }), 'Arquivo enviado com política de acesso da categoria.')
+    await action.run(() => uploadAdminMedia(file, context), 'Arquivo enviado com política de acesso da categoria.')
     target.reset()
   }
   const showPreview = async (asset: MediaAsset) => {
@@ -301,7 +332,7 @@ function MediaPanel() {
 
 const defaultSchema: JsonObject = {
   fields: [{ name: 'childName', required: true, maxLength: 80 }, { name: 'age', required: false }],
-  variables: ['nome', 'idade', 'mensagem', 'conquista', 'presente', 'cidade'],
+  variables: ['nome', 'idade', 'mensagem', 'conquista', 'presente', 'cidade', 'interesse'],
   requiresParentalConsent: true,
 }
 const defaultRenderSettings: JsonObject = {
@@ -319,13 +350,14 @@ function TemplatesPanel() {
   const [selectedId, setSelectedId] = useState('')
   const [sceneId, setSceneId] = useState('')
   const [drafts, setDrafts] = useState<Record<string, {
-    name: string; productId: string; characterId: string; voiceId: string
+    name: string; description: string; productId: string; characterId: string; voiceId: string
     renderSettings: JsonObject; personalizationSchema: JsonObject
   }>>({})
   const [storyboard, setStoryboard] = useState<Storyboard | null>(null)
   const template = templates.data?.find((item) => item.id === selectedId) ?? templates.data?.[0]
   const initialDraft = template ? {
     name: template.name,
+    description: template.description,
     productId: template.product_id ?? '',
     characterId: template.character_id ?? '',
     voiceId: template.voice_id ?? '',
@@ -355,7 +387,7 @@ function TemplatesPanel() {
     target.reset()
   }
   const saveTemplate = () => action.run(() => api(`/api/admin/platform/templates/${template?.id}`, {
-    method: 'PATCH', body: JSON.stringify({ name: draft?.name, productId: draft?.productId || null, characterId: draft?.characterId || null, voiceId: draft?.voiceId || null, renderSettings: draft?.renderSettings, personalizationSchema: draft?.personalizationSchema }),
+    method: 'PATCH', body: JSON.stringify({ name: draft?.name, description: draft?.description, productId: draft?.productId || null, characterId: draft?.characterId || null, voiceId: draft?.voiceId || null, renderSettings: draft?.renderSettings, personalizationSchema: draft?.personalizationSchema }),
   }), 'Configuração do modelo salva.')
   const duplicateTemplate = () => action.run(async () => {
     const duplicate = await api<{ id: string }>(`/api/admin/platform/templates/${template?.id}/duplicate`, { method: 'POST', body: '{}' })
@@ -386,6 +418,9 @@ function TemplatesPanel() {
     await action.run(async () => setStoryboard(await api<Storyboard>(`/api/admin/platform/templates/${template.id}/preview`)), 'Prévia em sequência carregada.')
   }
   const publish = () => template && action.run(() => api(`/api/admin/platform/templates/${template.id}/publish`, { method: 'POST', body: '{}' }), 'Modelo publicado após validação do servidor.')
+  const toggleTemplateStatus = () => template && action.run(() => api(`/api/admin/platform/templates/${template.id}`, {
+    method: 'PATCH', body: JSON.stringify({ status: template.status === 'published' ? 'disabled' : 'draft' }),
+  }), template.status === 'published' ? 'Modelo desativado.' : 'Modelo reativado como rascunho.')
 
   const toggleVariable = (variable: string) => {
     const personalizationSchema = draft?.personalizationSchema ?? defaultSchema
@@ -409,9 +444,10 @@ function TemplatesPanel() {
     </div>
     {template && <>
       <div className="studio-card studio-detail">
-        <div className="studio-row"><div><h3>{template.name} · v{template.version}</h3><p>{template.status === 'published' ? 'Versão publicada; duplique para editar.' : 'Edição segura em rascunho.'}</p></div><div className="studio-actions"><button className="studio-secondary" disabled={action.busy} onClick={() => void duplicateTemplate()}><CopyIcon /> Duplicar versão</button><button className="studio-secondary" disabled={disabled || action.busy} onClick={() => void publish()}>Validar e publicar</button></div></div>
+        <div className="studio-row"><div><h3>{template.name} · v{template.version}</h3><p>{template.status === 'published' ? 'Versão publicada; duplique para editar.' : template.status === 'disabled' ? 'Modelo desativado; reative como rascunho para publicar novamente.' : 'Edição segura em rascunho.'}</p></div><div className="studio-actions"><button className="studio-secondary" disabled={action.busy} onClick={() => void duplicateTemplate()}><CopyIcon /> Duplicar versão</button><button className="studio-secondary" disabled={disabled || action.busy} onClick={() => void publish()}>Validar e publicar</button><button className="studio-secondary" disabled={action.busy} onClick={() => void toggleTemplateStatus()}>{template.status === 'published' ? 'Desativar modelo' : 'Reativar como rascunho'}</button></div></div>
         <div className="studio-inline-form three">
           <Field label="Nome"><input value={draft?.name ?? ''} disabled={disabled} onChange={(event) => updateDraft({ name: event.target.value })} /></Field>
+          <Field label="Descrição"><input value={draft?.description ?? ''} disabled={disabled} maxLength={2000} onChange={(event) => updateDraft({ description: event.target.value })} /></Field>
           <Field label="Produto"><select value={draft?.productId ?? ''} disabled={disabled} onChange={(event) => updateDraft({ productId: event.target.value })}><option value="">Sem produto</option>{(products.data ?? []).map((product) => <option key={product.id} value={product.id}>{product.name} · {product.status}</option>)}</select></Field>
           <Field label="Personagem"><select value={draft?.characterId ?? ''} disabled={disabled} onChange={(event) => updateDraft({ characterId: event.target.value })}><option value="">Sem personagem</option>{(characters.data ?? []).map((character) => <option key={character.id} value={character.id}>{character.name} · {character.status}</option>)}</select></Field>
           <Field label="Voz"><select value={draft?.voiceId ?? ''} disabled={disabled} onChange={(event) => updateDraft({ voiceId: event.target.value })}><option value="">Usar voz do personagem</option>{(voices.data ?? []).map((voice) => <option key={voice.id} value={voice.id}>{voice.name} · {voice.status}</option>)}</select></Field>
@@ -454,22 +490,24 @@ function SceneEditor({ template, scene, disabled, busy, onSaved, refresh, onDele
   const [musicId, setMusicId] = useState(String(scene.audio_settings?.music_asset_id ?? ''))
   const [fixedText, setFixedText] = useState(scene.fixed_text ?? '')
   const [dynamicText, setDynamicText] = useState(scene.dynamic_text_template ?? '')
+  const [narrationTemplate, setNarrationTemplate] = useState(scene.narration_template ?? '')
   const [audioSettings, setAudioSettings] = useState<JsonObject>(scene.audio_settings ?? {})
   const [overlaySettings, setOverlaySettings] = useState<JsonObject>(scene.overlay_settings ?? {})
   const [transitionSettings, setTransitionSettings] = useState<JsonObject>(scene.transition_settings ?? {})
   const [previewUrl, setPreviewUrl] = useState('')
   const [localError, setLocalError] = useState('')
 
-  const save = async (next: { videoBaseAssetId?: string; fixedAudioAssetId?: string; musicId?: string } = {}) => {
+  const save = async (next: { videoBaseAssetId?: string; fixedAudioAssetId?: string; musicId?: string; audioSettings?: JsonObject } = {}) => {
     const selectedVideo = next.videoBaseAssetId ?? videoId
     const selectedAudio = next.fixedAudioAssetId ?? audioId
     const selectedMusic = next.musicId ?? musicId
-    const audio = { ...audioSettings, audioMode: kind === 'personalized_audio' ? 'personalized' : 'fixed', music_asset_id: selectedMusic || null }
+    const audio = { ...(next.audioSettings ?? audioSettings), audioMode: kind === 'personalized_audio' ? 'personalized' : 'fixed', music_asset_id: selectedMusic || null }
     await onSaved(() => api(`/api/admin/platform/scenes/${scene.id}`, {
       method: 'PATCH', body: JSON.stringify({
         name, durationSeconds: duration, sceneKind: kind, customizationTypes: types,
         videoBaseAssetId: selectedVideo || null, fixedAudioAssetId: selectedAudio || null,
         fixedText: fixedText || null, dynamicTextTemplate: dynamicText || null,
+        narrationTemplate: narrationTemplate || null,
         audioSettings: audio, overlaySettings, transitionSettings,
         sceneStatus: selectedVideo ? 'ready' : 'draft',
       }),
@@ -479,11 +517,14 @@ function SceneEditor({ template, scene, disabled, busy, onSaved, refresh, onDele
   const uploadAsset = async (file: File, category: 'template_scene' | 'template_audio' | 'template_music') => {
     setLocalError('')
     try {
-      const form = new FormData()
-      form.set('file', file); form.set('category', category); form.set('templateId', template.id); form.set('version', String(template.version))
-      const asset = await api<UploadResponse>('/api/admin/platform/media', { method: 'POST', body: form })
+      const asset = await uploadAdminMedia(file, { category, templateId: template.id, version: template.version })
       if (category === 'template_scene') { setVideoId(asset.id); await save({ videoBaseAssetId: asset.id }) }
-      else if (category === 'template_audio') { setAudioId(asset.id); await save({ fixedAudioAssetId: asset.id }) }
+      else if (category === 'template_audio') {
+        setAudioId(asset.id)
+        const nextAudio = kind === 'personalized_audio' ? { ...audioSettings, narrationSource: 'uploaded' } : audioSettings
+        setAudioSettings(nextAudio)
+        await save({ fixedAudioAssetId: asset.id, audioSettings: nextAudio })
+      }
       else { setMusicId(asset.id); await save({ musicId: asset.id }) }
     } catch (uploadError) {
       setLocalError(uploadError instanceof Error ? uploadError.message : 'Upload não concluído.')
@@ -515,19 +556,26 @@ function SceneEditor({ template, scene, disabled, busy, onSaved, refresh, onDele
     <div className="studio-subsection"><h4>Personalizações</h4><div className="studio-checks">{typeOptions.map((type) => <label key={type}><input type="checkbox" checked={types.includes(type)} disabled={disabled} onChange={() => toggleType(type)} /> {type}</label>)}</div></div>
     <div className="studio-inline-form three">
       <Field label="Vídeo-base privado"><input type="file" accept="video/mp4,video/quicktime,video/webm" disabled={disabled || busy} onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void uploadAsset(file, 'template_scene') }} /></Field>
-      <Field label="Áudio fixo privado"><input type="file" accept="audio/mpeg,audio/mp4,audio/wav,audio/ogg" disabled={disabled || busy} onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void uploadAsset(file, 'template_audio') }} /></Field>
+      <Field label="MP3 de narração / áudio fixo"><input type="file" accept="audio/mpeg,audio/mp4,audio/wav,audio/ogg" disabled={disabled || busy} onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void uploadAsset(file, 'template_audio') }} /></Field>
       <Field label="Música ambiente privada"><input type="file" accept="audio/mpeg,audio/mp4,audio/wav,audio/ogg" disabled={disabled || busy} onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void uploadAsset(file, 'template_music') }} /></Field>
     </div>
     <div className="studio-asset-ids"><span>Vídeo: <code>{videoId || 'pendente'}</code></span><span>Áudio: <code>{audioId || 'pendente'}</code></span><span>Música: <code>{musicId || 'opcional'}</code></span></div>
     <div className="studio-inline-form two">
       <Field label="Texto fixo"><textarea rows={2} maxLength={2000} value={fixedText} disabled={disabled} onChange={(event) => setFixedText(event.target.value)} /></Field>
-      <Field label="Texto dinâmico · use {{nome}}, {{idade}}, {{mensagem}}, {{conquista}}, {{presente}}, {{cidade}}"><textarea rows={2} maxLength={1000} value={dynamicText} disabled={disabled} onChange={(event) => setDynamicText(event.target.value)} placeholder="Olá, {{nome}}!" /></Field>
+      <Field label="Texto dinâmico · use {{nome}}, {{idade}}, {{mensagem}}, {{conquista}}, {{presente}}, {{cidade}}, {{interesse}}"><textarea rows={2} maxLength={1000} value={dynamicText} disabled={disabled} onChange={(event) => setDynamicText(event.target.value)} placeholder="Olá, {{nome}}!" /></Field>
     </div>
+    <Field label="Texto da narração Begonsi · use {{nome}}, {{idade}}, {{mensagem}}, {{conquista}}, {{presente}}, {{cidade}}, {{interesse}}"><textarea rows={3} maxLength={2000} value={narrationTemplate} disabled={disabled} onChange={(event) => setNarrationTemplate(event.target.value)} placeholder="Ho, ho, ho, {{nome}}!" /></Field>
     <div className="studio-inline-form four">
       <Field label="Volume de fala"><input type="number" min="0" max="2" step="0.05" value={Number(audio.narrationVolume ?? 1)} disabled={disabled} onChange={(event) => setAudioSettings({ ...audio, narrationVolume: Number(event.target.value) })} /></Field>
       <Field label="Volume de música"><input type="number" min="0" max="1" step="0.05" value={Number(audio.musicVolume ?? 0.12)} disabled={disabled} onChange={(event) => setAudioSettings({ ...audio, musicVolume: Number(event.target.value) })} /></Field>
       <Field label="Posição do texto"><select value={String(overlay.textPosition ?? 'bottom')} disabled={disabled} onChange={(event) => setOverlaySettings({ ...overlay, textPosition: event.target.value })}><option value="top">Topo</option><option value="center">Centro</option><option value="bottom">Base</option></select></Field>
       <Field label="Alinhamento"><select value={String(overlay.textAlign ?? 'center')} disabled={disabled} onChange={(event) => setOverlaySettings({ ...overlay, textAlign: event.target.value })}><option value="left">Esquerda</option><option value="center">Centro</option><option value="right">Direita</option></select></Field>
+    </div>
+    <div className="studio-inline-form four">
+      <Field label="Fonte da narração"><select value={String(audio.narrationSource ?? 'elevenlabs')} disabled={disabled} onChange={(event) => setAudioSettings({ ...audio, narrationSource: event.target.value })}><option value="elevenlabs">Gerar com Begonsi</option><option value="uploaded">Usar MP3 enviado</option></select></Field>
+      <Field label="Deslocamento da narração (s)"><input type="number" min="-30" max="30" step="0.05" value={Number(audio.audioOffsetSeconds ?? 0)} disabled={disabled} onChange={(event) => setAudioSettings({ ...audio, audioOffsetSeconds: Number(event.target.value) })} /></Field>
+      <Field label="Volume do áudio original"><input type="number" min="0" max="2" step="0.05" value={Number(audio.originalAudioVolume ?? 1)} disabled={disabled} onChange={(event) => setAudioSettings({ ...audio, originalAudioVolume: Number(event.target.value) })} /></Field>
+      <label className="studio-check"><input type="checkbox" checked={audio.removeOriginalAudio === true} disabled={disabled} onChange={(event) => setAudioSettings({ ...audio, removeOriginalAudio: event.target.checked })} /> Remover áudio original e substituir</label>
     </div>
     <div className="studio-inline-form four">
       <Field label="Tamanho do texto"><input type="number" min="20" max="120" value={Number(overlay.fontSize ?? 58)} disabled={disabled} onChange={(event) => setOverlaySettings({ ...overlay, fontSize: Number(event.target.value) })} /></Field>
@@ -551,18 +599,106 @@ function SequencePreview({ storyboard, onClose }: { storyboard: Storyboard; onCl
   const scene = storyboard.scenes[index]
   const watermark = storyboard.template.renderSettings.watermark as JsonObject | undefined
   if (!scene) return null
-  const sampleText = (scene.dynamicTextTemplate || scene.fixedText || '')
-    .replace(/{{\s*nome\s*}}/g, 'Ana').replace(/{{\s*idade\s*}}/g, '5')
-    .replace(/{{\s*mensagem\s*}}/g, 'Feliz Natal!').replace(/{{\s*conquista\s*}}/g, '').replace(/{{\s*presente\s*}}/g, '').replace(/{{\s*cidade\s*}}/g, '')
+  const sampleText = sampleTemplate(scene.dynamicTextTemplate || scene.fixedText || '')
   return <div className="studio-preview-modal"><div className="studio-row"><div><h3>Storyboard · {storyboard.template.name} v{storyboard.template.version}</h3><p>Prévia sequencial no navegador; não substitui render FFmpeg nem arquivo final.</p></div><button className="studio-secondary" onClick={onClose}><X size={15} /> Fechar</button></div>
     <div className="studio-story-player"><video key={scene.id} src={scene.videoUrl} controls autoPlay playsInline onEnded={() => setIndex((current) => Math.min(current + 1, storyboard.scenes.length - 1))} />
       {sampleText && <div className={`studio-story-text ${String((scene.overlaySettings as JsonObject | undefined)?.textPosition ?? 'bottom')}`}>{sampleText}</div>}
       {watermark?.enabled !== false && <div className={`studio-watermark ${String(watermark?.position ?? 'top')}`}>{String(watermark?.text ?? 'PRÉVIA · NOEL MÁGICO')}</div>}
-      {scene.audioUrl && <audio key={`audio-${scene.id}`} src={scene.audioUrl} controls autoPlay />}
+        {scene.narrationTemplate && <p className="studio-narration-preview">Roteiro: {sampleTemplate(scene.narrationTemplate)}</p>}
+       {scene.audioUrl && <audio key={`audio-${scene.id}`} src={scene.audioUrl} controls autoPlay />}
       {scene.musicUrl && <audio key={`music-${scene.id}`} src={scene.musicUrl} controls />}
     </div>
     <div className="studio-story-controls"><button className="studio-secondary" disabled={index === 0} onClick={() => setIndex((current) => Math.max(0, current - 1))}>Anterior</button><span>{index + 1} / {storyboard.scenes.length} · {scene.name} · {scene.durationSeconds}s</span><button className="studio-secondary" disabled={index === storyboard.scenes.length - 1} onClick={() => setIndex((current) => Math.min(current + 1, storyboard.scenes.length - 1))}>Próxima</button></div>
   </div>
+}
+
+function sampleTemplate(template: string) {
+  const values: Record<string, string> = {
+    nome: 'Ana', idade: '5', mensagem: 'Feliz Natal!', conquista: 'uma grande conquista',
+    presente: 'um presente especial', cidade: 'São Paulo', interesse: 'dinossauros',
+  }
+  return template.replace(/{{\s*([a-z]+)\s*}}/g, (_match, key: string) => values[key] ?? '')
+}
+
+function StoreVideoOrdersPanel() {
+  const orders = useRemote<VideoOrder[]>('/api/admin/platform/store-orders?product=video')
+  const action = useAction([orders.refresh])
+  const [selectedCode, setSelectedCode] = useState('')
+  const [media, setMedia] = useState<{ publicId: string; audio: OrderMedia[]; final: OrderMedia | null } | null>(null)
+  const selected = orders.data?.find((order) => order.public_id === selectedCode) ?? orders.data?.[0]
+  const selectedPublicId = selected?.public_id
+  const selectedFinalAssetId = selected?.final_asset_id
+
+  useEffect(() => {
+    if (!selectedPublicId) return
+    let active = true
+    api<{ audio: OrderMedia[]; final: OrderMedia | null }>(`/api/admin/platform/store-orders/${selectedPublicId}/media`)
+      .then((result) => { if (active) setMedia({ publicId: selectedPublicId, ...result }) })
+      .catch(() => { if (active) setMedia({ publicId: selectedPublicId, audio: [], final: null }) })
+    return () => { active = false }
+  }, [selectedPublicId, selectedFinalAssetId])
+
+  const retry = () => selected && action.run(async () => {
+    await api(`/api/admin/platform/store-orders/${selected.public_id}/retry`, { method: 'POST', body: '{}' })
+  }, 'Pedido enviado à fila persistente. A confirmação depende do worker.')
+  const approve = () => selected && action.run(async () => {
+    await api(`/api/admin/platform/store-orders/${selected.public_id}/approve`, { method: 'POST', body: '{}' })
+  }, 'Entrega aprovada. Download privado liberado ao comprador desta sessão.')
+  const uploadFinal = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const target = event.currentTarget
+    if (!selected) return
+    const form = new FormData(target)
+    const file = form.get('file')
+    if (!(file instanceof File) || !file.size) return
+    await action.run(() => uploadAdminMedia(file, { category: 'order_final', storeOrderCode: selected.public_id }), 'MP4 privado enviado. Revise antes de aprovar.')
+    target.reset()
+  }
+  const childName = String(selected?.personalization.childName ?? '—')
+  const selectedMedia = media?.publicId === selectedPublicId ? media : null
+
+  return <PanelFrame title="Pedidos de vídeo personalizados" description="Revise mídia e personalização. Resultados ficam privados até aprovação." refresh={() => void orders.refresh()}>
+    <Feedback notice={action.notice} error={orders.error || action.error} />
+    <div className="studio-video-orders">
+      <div className="studio-card">
+        <h3>Pedidos reais</h3>
+        {orders.loading ? <p>Carregando pedidos…</p> : !orders.data?.length ? <p>Nenhum pedido pago de vídeo registrado.</p> : <div className="studio-list">
+          {orders.data.map((order) => <button key={order.public_id} type="button" className={selected?.public_id === order.public_id ? 'studio-list-row selected' : 'studio-list-row'} onClick={() => setSelectedCode(order.public_id)}>
+            <span><b>#{order.public_id}</b><small>{String(order.personalization.childName ?? 'Sem nome')} · {videoOrderStatusLabel(order.production_status)}</small></span>
+            <span>{order.payment_status === 'completed' ? `${order.production_progress}%` : order.payment_status}</span>
+          </button>)}
+        </div>}
+      </div>
+      {selected && <div className="studio-card studio-video-order-detail">
+        <div className="studio-row"><div><h3>Pedido #{selected.public_id}</h3><p>{selected.product_name} · {new Date(selected.created_at).toLocaleString('pt-BR')}</p></div><span className={`studio-status-pill ${selected.production_status}`}>{videoOrderStatusLabel(selected.production_status)}</span></div>
+        <div className="studio-video-order-data"><span><b>Criança</b>{childName}</span><span><b>Idade</b>{String(selected.personalization.age ?? '—')}</span><span><b>Conquista</b>{String(selected.personalization.achievements || '—')}</span><span><b>Interesses</b>{String(selected.personalization.interests || '—')}</span><span><b>Mensagem</b>{String(selected.personalization.specialMessage || '—')}</span><span><b>Pronúncia</b>{String(selected.personalization.pronunciation || '—')}</span><span><b>Cenário</b>{String(selected.personalization.scenario || '—')}</span><span><b>Pagamento</b>{selected.payment_status} · {(selected.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span></div>
+        {selected.production_error && <p className="studio-feedback error">Falha técnica: {selected.production_error}</p>}
+        <p className="studio-hint">Etapa: {selected.production_stage || '—'} · Identificador de geração: {selected.generation_id}</p>
+        {selectedMedia?.audio.map((asset) => <div className="studio-order-audio" key={asset.id}><span>Áudio da cena {String(asset.metadata.sceneId ?? '')}</span>{asset.temporaryUrl ? <audio src={asset.temporaryUrl} controls /> : <small>Áudio privado indisponível.</small>}</div>)}
+        {selectedMedia?.final?.temporaryUrl && <div className="studio-order-video"><video src={selectedMedia.final.temporaryUrl} controls playsInline /></div>}
+        <form className="studio-order-upload" onSubmit={(event) => { void uploadFinal(event).catch((uploadError) => action.run(async () => { throw uploadError }, '')) }}>
+          <Field label="Enviar MP4 final privado"><input name="file" type="file" accept="video/mp4" required disabled={action.busy || selected.payment_status !== 'completed'} /></Field>
+          <button className="studio-secondary" type="submit" disabled={action.busy || selected.payment_status !== 'completed'}><Upload size={14} /> Enviar resultado</button>
+        </form>
+        <div className="studio-actions">
+          {['failed', 'received'].includes(selected.production_status) && !selected.final_asset_id && <button className="studio-secondary" type="button" disabled={action.busy || selected.payment_status !== 'completed'} onClick={() => void retry()}><RefreshCw size={14} /> Reprocessar</button>}
+          {selected.production_status === 'awaiting_review' && selected.final_asset_id && <button className="button button-green" type="button" disabled={action.busy} onClick={() => void approve()}><Check size={14} /> Aprovar e liberar</button>}
+        </div>
+      </div>}
+    </div>
+  </PanelFrame>
+}
+
+function videoOrderStatusLabel(status: string) {
+  const labels: Record<string, string> = {
+    awaiting_payment: 'Aguardando pagamento', received: 'Pedido recebido', preparing: 'Preparando vídeo',
+    awaiting_review: 'Aguardando revisão', completed: 'Concluído', failed: 'Falhou',
+  }
+  return labels[status] ?? status
+}
+
+function VideosPanel() {
+  return <><StoreVideoOrdersPanel /><TemplatesPanel /></>
 }
 
 function DataPanel({ section }: { section: 'orders' | 'production' | 'costs' }) {
@@ -588,6 +724,7 @@ function DataPanel({ section }: { section: 'orders' | 'production' | 'costs' }) 
 function CircleDollarIcon() { return <span aria-hidden="true">$</span> }
 
 export function AdminStudio({ section }: { section: StudioSection }) {
+  if (section === 'videos') return <VideosPanel />
   if (section === 'characters') return <CharactersPanel />
   if (section === 'voices') return <VoicesPanel />
   if (section === 'media') return <MediaPanel />

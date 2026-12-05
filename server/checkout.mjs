@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { getSupabaseClient } from './supabase.mjs'
 import { createSyncPayClient } from './syncpay.mjs'
+import { createMediaService } from './media.mjs'
 
 const products = new Map([
   ['video-papai-noel', { name: 'Vídeo personalizado do Papai Noel', amountCents: 2490 }],
@@ -130,6 +131,20 @@ function validatePersonalization(body) {
 
 export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProduction, env = process.env, getDatabase = getSupabaseClient, syncPayClient = createSyncPayClient(env) }) {
   const syncPay = syncPayClient
+  const media = createMediaService(env)
+
+  async function queuePaidOrderWhenWorkerIsOnline(db, referenceId) {
+    try {
+      const [{ data: heartbeat }, { data: order }] = await Promise.all([
+        db.from('app_settings').select('value,updated_at').eq('setting_key', 'render_worker_heartbeat').maybeSingle(),
+        db.from('store_orders').select('id,production_status').eq('syncpay_reference_id', referenceId).maybeSingle(),
+      ])
+      const updatedAt = Date.parse(heartbeat?.updated_at ?? '')
+      if (!order || order.production_status !== 'received' || !Number.isFinite(updatedAt)
+          || Date.now() - updatedAt > 45_000 || typeof heartbeat.value?.workerId !== 'string') return
+      await db.rpc('enqueue_store_video_generation', { p_store_order_id: order.id })
+    } catch {}
+  }
 
   function requireOrigin(request, response) {
     if (verifyOrigin(request)) return true
@@ -154,6 +169,25 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
         db.from('store_orders').select('id').limit(0),
         db.from('syncpay_store_events').select('event_id').limit(0),
       ]).then((results) => results.every(({ error }) => !error))
+      return await Promise.race([
+        check,
+        new Promise((resolve) => { timeout = setTimeout(() => resolve(false), 4_000) }),
+      ])
+    } catch {
+      return false
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+
+  async function videoFulfillmentReady(db = getSupabaseClient(env)) {
+    let timeout
+    try {
+      const check = Promise.all([
+        db.from('store_orders').select('generation_id,generation_order_id,production_status,production_progress,production_stage,production_error,final_asset_id').limit(0),
+        db.from('app_settings').select('setting_key').eq('setting_key', 'render_worker_heartbeat').maybeSingle(),
+      ]).then(([{ error: schemaError }, { data: heartbeat, error: heartbeatError }]) =>
+        !schemaError && !heartbeatError && Boolean(heartbeat))
       return await Promise.race([
         check,
         new Promise((resolve) => { timeout = setTimeout(() => resolve(false), 4_000) }),
@@ -211,6 +245,10 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
 
     const db = database(response)
     if (!db) return true
+    if (body.productSlug === 'video-papai-noel' && !await videoFulfillmentReady(db)) {
+      sendJson(response, 503, { error: 'Pedidos de vídeo ainda não estão habilitados. A migration de produção precisa ser aplicada.' })
+      return true
+    }
 
     const { data: existing, error: lookupError } = await db.from('store_orders')
       .select('public_id,product_slug,amount_cents,payment_status,syncpay_reference_id,pix_code')
@@ -339,8 +377,8 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
     }
     const sessionHash = hashSession(visitor.toLowerCase())
     const ip = request.socket.remoteAddress ?? 'unknown'
-    if (!allowRateLimit(`checkout-status-session:${sessionHash}`, 30, 60 * 60 * 1000)
-        || !allowRateLimit(`checkout-status-ip:${ip}`, 100, 60 * 60 * 1000)) {
+    if (!allowRateLimit(`checkout-status-session:${sessionHash}`, 300, 60 * 60 * 1000)
+        || !allowRateLimit(`checkout-status-ip:${ip}`, 1000, 60 * 60 * 1000)) {
       sendJson(response, 429, { error: 'Muitas consultas. Tente novamente mais tarde.' })
       return true
     }
@@ -348,7 +386,7 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
     const db = database(response)
     if (!db) return true
     const { data, error } = await db.from('store_orders')
-      .select('public_id,product_slug,payment_status,pix_code,amount_cents')
+      .select('public_id,product_slug,payment_status,pix_code,amount_cents,generation_id,generation_order_id,production_status,production_progress,production_stage,production_error,final_asset_id')
       .eq('public_id', publicId.toLowerCase())
       .eq('visitor_session_hash', sessionHash)
       .maybeSingle()
@@ -356,13 +394,122 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
       sendJson(response, 404, { error: 'Pedido não encontrado.' })
       return true
     }
+    let generationJob = null
+    if (data.generation_order_id) {
+      const { data: job } = await db.from('generation_jobs')
+        .select('status,progress,current_stage,error_message')
+        .eq('order_id', data.generation_order_id).eq('job_type', 'final')
+        .order('created_at', { ascending: false }).limit(1).maybeSingle()
+      generationJob = job
+    }
+    const { data: heartbeat } = await db.from('app_settings').select('value,updated_at')
+      .eq('setting_key', 'render_worker_heartbeat').maybeSingle()
+    const heartbeatAt = Date.parse(heartbeat?.updated_at ?? '')
+    const workerOnline = Number.isFinite(heartbeatAt) && Date.now() - heartbeatAt <= 45_000
     sendJson(response, 200, {
       orderId: data.public_id,
       paymentStatus: data.payment_status,
       pixCode: data.pix_code,
       productSlug: data.product_slug,
       amountCents: data.amount_cents,
+      generationId: data.generation_id,
+      productionStatus: data.production_status,
+      productionProgress: data.production_status === 'completed' ? 100
+        : Math.min(95, generationJob?.progress ?? data.production_progress ?? 0),
+      productionStage: data.production_status === 'completed' || data.production_status === 'awaiting_review'
+        ? data.production_stage : generationJob?.current_stage ?? data.production_stage,
+      productionError: data.production_error ?? generationJob?.error_message ?? null,
+      generationJobStatus: generationJob?.status ?? null,
+      videoReady: data.production_status === 'completed' && Boolean(data.final_asset_id),
+      workerOnline,
     })
+    return true
+  }
+
+  async function handleRetryOrder(request, response, publicId) {
+    if (!requireOrigin(request, response)) return true
+    if (!publicIdPattern.test(publicId)) {
+      sendJson(response, 404, { error: 'Pedido não encontrado.' })
+      return true
+    }
+    const visitor = parseCookies(request)[visitorCookie]
+    if (!visitor || !/^[a-f0-9]{64}$/i.test(visitor)) {
+      sendJson(response, 404, { error: 'Pedido não encontrado.' })
+      return true
+    }
+    const sessionHash = hashSession(visitor.toLowerCase())
+    if (!allowRateLimit(`checkout-retry-session:${sessionHash}`, 3, 60 * 60 * 1000)) {
+      sendJson(response, 429, { error: 'Limite de novas tentativas atingido.' })
+      return true
+    }
+    const db = database(response)
+    if (!db) return true
+    const { data: order } = await db.from('store_orders')
+      .select('id,product_slug,payment_status,production_status,final_asset_id')
+      .eq('public_id', publicId.toLowerCase()).eq('visitor_session_hash', sessionHash).maybeSingle()
+    if (!order || order.product_slug !== 'video-papai-noel' || order.payment_status !== 'completed') {
+      sendJson(response, 404, { error: 'Pedido pago de vídeo não encontrado.' })
+      return true
+    }
+    if (!['failed', 'received'].includes(order.production_status) || order.final_asset_id) {
+      sendJson(response, 409, { error: 'Nova tentativa indisponível neste estado.' })
+      return true
+    }
+    const { data: heartbeat } = await db.from('app_settings').select('value,updated_at')
+      .eq('setting_key', 'render_worker_heartbeat').maybeSingle()
+    const heartbeatAt = Date.parse(heartbeat?.updated_at ?? '')
+    if (!Number.isFinite(heartbeatAt) || Date.now() - heartbeatAt > 45_000) {
+      sendJson(response, 409, { error: 'A produção automática está offline. A equipe pode concluir o pedido manualmente.' })
+      return true
+    }
+    const { data, error } = await db.rpc('enqueue_store_video_generation', { p_store_order_id: order.id })
+    if (error) sendJson(response, 409, { error: 'Não foi possível reenviar o pedido à fila segura.' })
+    else sendJson(response, 200, data)
+    return true
+  }
+
+  async function handleStoreOrderMedia(request, response, publicId, attachment) {
+    if (!publicIdPattern.test(publicId)) {
+      sendJson(response, 404, { error: 'Vídeo não encontrado.' })
+      return true
+    }
+    const visitor = parseCookies(request)[visitorCookie]
+    if (!visitor || !/^[a-f0-9]{64}$/i.test(visitor)) {
+      sendJson(response, 404, { error: 'Vídeo não encontrado.' })
+      return true
+    }
+    const db = getDatabase(env)
+    const { data: order, error } = await db.from('store_orders')
+      .select('id,generation_order_id,payment_status,production_status,final_asset_id')
+      .eq('public_id', publicId.toLowerCase())
+      .eq('visitor_session_hash', hashSession(visitor.toLowerCase()))
+      .maybeSingle()
+    if (error || !order || order.payment_status !== 'completed' || order.production_status !== 'completed'
+        || !order.generation_order_id || !order.final_asset_id) {
+      sendJson(response, 404, { error: 'Vídeo não encontrado.' })
+      return true
+    }
+    const { data: asset, error: assetError } = await db.from('media_assets')
+      .select('cloudinary_public_id,resource_type,delivery_type,access_level,format')
+      .eq('id', order.final_asset_id).eq('order_id', order.generation_order_id)
+      .eq('category', 'order_final').eq('access_level', 'private').maybeSingle()
+    if (assetError || !asset || !media.isConfigured) {
+      sendJson(response, 404, { error: 'Vídeo não encontrado.' })
+      return true
+    }
+    try {
+      const url = media.createTemporaryUrl({
+        publicId: asset.cloudinary_public_id,
+        resourceType: asset.resource_type,
+        deliveryType: asset.delivery_type,
+        accessLevel: asset.access_level,
+        format: asset.format,
+      }, 900, attachment)
+      response.writeHead(302, { 'Cache-Control': 'no-store', Location: url, 'X-Content-Type-Options': 'nosniff' })
+      response.end()
+    } catch {
+      sendJson(response, 503, { error: 'Vídeo temporariamente indisponível.' })
+    }
     return true
   }
 
@@ -424,6 +571,7 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
       sendJson(response, 503, { error: 'Pedido ainda não foi sincronizado. A SyncPay pode reenviar o evento.' })
       return true
     }
+    if (transaction.status === 'completed') await queuePaidOrderWhenWorkerIsOnline(db, transaction.reference_id)
     sendJson(response, 200, { received: true })
     return true
   }
@@ -513,6 +661,7 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
       sendJson(response, 503, { error: 'Não foi possível registrar o status do pagamento.' })
       return true
     }
+    if (transaction.status === 'completed') await queuePaidOrderWhenWorkerIsOnline(db, referenceId)
     sendJson(response, 200, { received: true })
     return true
   }
@@ -522,10 +671,12 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
     if (pathname === '/api/checkout/status' && request.method === 'GET') {
       const configured = checkoutIsEnabled(env, syncPay)
       const databaseReady = configured ? await checkoutTablesReady() : null
+      const videoReady = configured && databaseReady === true ? await videoFulfillmentReady() : false
       sendJson(response, 200, {
         enabled: configured && databaseReady === true,
         paymentMethod: 'pix',
         databaseReady,
+        videoFulfillmentReady: videoReady,
       })
       return true
     }
@@ -535,6 +686,12 @@ export function createCheckoutRouter({ sendJson, readJson, verifyOrigin, isProdu
     if (cashinWebhookMatch && request.method === 'POST') return handlePerChargeWebhook(request, response, cashinWebhookMatch[1])
     const orderMatch = pathname.match(/^\/api\/checkout\/orders\/([a-f\d]{32})$/i)
     if (orderMatch && request.method === 'GET') return handleOrderStatus(request, response, orderMatch[1])
+    const orderRetryMatch = pathname.match(/^\/api\/checkout\/orders\/([a-f\d]{32})\/retry$/i)
+    if (orderRetryMatch && request.method === 'POST') return handleRetryOrder(request, response, orderRetryMatch[1])
+    const storeVideoMatch = pathname.match(/^\/api\/checkout\/orders\/([a-f\d]{32})\/(video|download)$/i)
+    if (storeVideoMatch && request.method === 'GET') {
+      return handleStoreOrderMedia(request, response, storeVideoMatch[1], storeVideoMatch[2] === 'download')
+    }
     return false
   }
 

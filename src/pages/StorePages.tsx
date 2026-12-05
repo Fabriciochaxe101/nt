@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, BadgeCheck, Camera, Check, Copy,
   ChevronDown, CircleHelp, Clock3, FileText, Gift, Heart, Home, LockKeyhole,
@@ -356,8 +356,148 @@ function DemoVideoPreview({ video }: { video: { src: string; title: string } }) 
   )
 }
 
-type CheckoutPayment = { orderId: string; pixCode: string; paymentStatus: string; productSlug: string; amountCents: number }
+type OrderProgressData = {
+  paymentStatus: string
+  productSlug: string
+  productionStatus?: string
+  productionProgress?: number
+  productionStage?: string
+  productionError?: string | null
+  videoReady?: boolean
+  workerOnline?: boolean
+}
+type CheckoutPayment = OrderProgressData & { orderId: string; pixCode: string; amountCents: number }
 const checkoutPaymentStorageKey = 'noel-syncpay-payment'
+const recentOrderStorageKey = 'noel-video-orders'
+
+function rememberVideoOrder(orderId: string) {
+  if (!/^[a-f\d]{32}$/i.test(orderId)) return
+  try {
+    const stored = JSON.parse(localStorage.getItem(recentOrderStorageKey) ?? '[]')
+    const ids = Array.isArray(stored) ? stored.filter((value): value is string => typeof value === 'string' && /^[a-f\d]{32}$/i.test(value)) : []
+    localStorage.setItem(recentOrderStorageKey, JSON.stringify([orderId, ...ids.filter((id) => id !== orderId)].slice(0, 10)))
+  } catch {}
+}
+
+function readRecentVideoOrders(): string[] {
+  try {
+    const value = JSON.parse(localStorage.getItem(recentOrderStorageKey) ?? '[]')
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && /^[a-f\d]{32}$/i.test(id)).slice(0, 10) : []
+  } catch {
+    return []
+  }
+}
+
+function useOrderProgress(orderId: string | null) {
+  const [data, setData] = useState<(OrderProgressData & { orderId: string }) | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const refresh = useCallback(async () => {
+    if (!orderId || !/^[a-f\d]{32}$/i.test(orderId)) return
+    setLoading(true)
+    try {
+      const response = await fetch(`/api/checkout/orders/${orderId}`, { credentials: 'same-origin' })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error ?? 'Pedido não encontrado nesta sessão.')
+      setData((current) => JSON.stringify(current) === JSON.stringify(result) ? current : result)
+      setError('')
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Não foi possível consultar o pedido.')
+    } finally {
+      setLoading(false)
+    }
+  }, [orderId])
+  useEffect(() => {
+    if (!orderId) return
+    const timer = window.setTimeout(() => void refresh(), 0)
+    return () => window.clearTimeout(timer)
+  }, [orderId, refresh])
+  useEffect(() => {
+    if (!orderId || data?.videoReady || (data && data.productSlug !== 'video-papai-noel')) return
+    const timer = window.setInterval(() => void refresh(), 15_000)
+    return () => window.clearInterval(timer)
+  }, [orderId, refresh, data])
+  return { data, loading, error, refresh }
+}
+
+function VideoOrderExperience({ orderId, data, onRetry }: {
+  orderId: string; data: OrderProgressData | null; onRetry?: () => Promise<void>
+}) {
+  const [visualProgress, setVisualProgress] = useState(5)
+  const [sharing, setSharing] = useState(false)
+  const [message, setMessage] = useState('')
+  const status = data?.productionStatus ?? 'received'
+  const serverProgress = Math.max(0, Math.min(95, Number(data?.productionProgress ?? 5)))
+  const isWorking = status === 'preparing' && data?.workerOnline === true
+
+  useEffect(() => {
+    if (!isWorking) return
+    const timer = window.setInterval(() => {
+      setVisualProgress((current) => Math.min(90, Math.max(current + 0.12, serverProgress)))
+    }, 900)
+    return () => window.clearInterval(timer)
+  }, [isWorking, serverProgress])
+
+  const safeProgress = status === 'completed' ? 100 : status === 'awaiting_review' ? 95
+    : isWorking ? Math.min(90, Math.max(serverProgress, visualProgress)) : Math.min(15, serverProgress)
+  const messages = [
+    'Ho, ho, ho! Recebi seu pedido!',
+    'Preparando uma surpresa especial...',
+    'Colocando o nome da criança na lista mágica...',
+    'Gravando uma mensagem cheia de carinho...',
+    'Finalizando a magia do Natal...',
+  ]
+  const messageIndex = Math.min(4, Math.floor(safeProgress / 20))
+  const headline = status === 'completed' ? 'Sua surpresa está pronta!'
+    : status === 'awaiting_review' ? 'Seu vídeo está em revisão final.'
+      : status === 'failed' ? 'A preparação precisa de uma nova tentativa.'
+        : status === 'received' ? 'Seu pedido foi recebido.' : messages[messageIndex]
+  const retryAllowed = ['failed', 'received'].includes(status) && data?.workerOnline === true && onRetry
+
+  const shareVideo = async () => {
+    if (!navigator.share || !navigator.canShare) {
+      setMessage('Baixe o vídeo para compartilhar pelo seu aplicativo favorito.')
+      return
+    }
+    setSharing(true)
+    setMessage('')
+    try {
+      const response = await fetch(`/api/checkout/orders/${orderId}/video`, { credentials: 'same-origin' })
+      if (!response.ok) throw new Error('O vídeo não está disponível para compartilhamento.')
+      const blob = await response.blob()
+      if (blob.size > 50 * 1024 * 1024) throw new Error('O arquivo é grande demais para compartilhar daqui. Baixe e compartilhe pelo dispositivo.')
+      const file = new File([blob], `noel-magico-${orderId}.mp4`, { type: 'video/mp4' })
+      const shareData = { files: [file], title: 'Minha surpresa de Natal', text: 'Uma mensagem especial do Papai Noel.' }
+      if (!navigator.canShare(shareData)) throw new Error('Seu navegador não permite compartilhar este arquivo. Baixe para continuar.')
+      await navigator.share(shareData)
+    } catch (shareError) {
+      if (shareError instanceof Error && shareError.name === 'AbortError') return
+      setMessage(shareError instanceof Error ? shareError.message : 'Não foi possível compartilhar o vídeo.')
+    } finally {
+      setSharing(false)
+    }
+  }
+
+  return <section className={`christmas-order-card ${status === 'completed' ? 'is-complete' : ''}`} aria-live="polite">
+    <div className="christmas-snow" aria-hidden="true">{Array.from({ length: 12 }, (_, index) => <span key={index} className={`snowflake snowflake-${index + 1}`}>❄</span>)}</div>
+    <div className="christmas-order-art" aria-hidden="true"><span className="christmas-star star-one">✦</span><span className="christmas-santa">🎅</span><span className="christmas-gift gift-one">🎁</span><span className="christmas-gift gift-two">🎁</span><span className="christmas-star star-two">✧</span></div>
+    <span className="eyebrow">PEDIDO {orderId}</span>
+    <h2>{headline}</h2>
+    {status === 'received' && <p>{data?.workerOnline ? 'Seu pedido está registrado e aguarda entrada segura na fila.' : 'Seu pedido segue registrado. A equipe iniciará a preparação quando o worker estiver disponível.'}</p>}
+    {status === 'preparing' && data?.workerOnline !== true && <p>A produção automática está offline. Seu pedido continua salvo e pode seguir por revisão manual.</p>}
+    {status === 'awaiting_review' && <p>O arquivo foi gerado de verdade. A equipe revisa resultado antes de liberar download.</p>}
+    {status === 'failed' && <p>Não liberamos arquivo incompleto. Consulte o status novamente ou tente quando produção estiver online.</p>}
+    {status !== 'completed' && <div className="christmas-progress-wrap"><div className="christmas-progress-label"><span>{status === 'awaiting_review' ? 'Revisão administrativa' : status === 'received' ? 'Pedido registrado' : 'Preparação'}</span><strong>{safeProgress}%</strong></div><progress max="100" value={safeProgress} aria-label={`Preparação do vídeo: ${safeProgress}%`} /><p>{status === 'awaiting_review' ? '100% aparece após aprovação e liberação real.' : 'O indicador é visual e nunca confirma arquivo pronto.'}</p></div>}
+    {status === 'completed' && data?.videoReady && <div className="christmas-result">
+      <video src={`/api/checkout/orders/${orderId}/video`} controls playsInline preload="metadata" aria-label="Prévia do vídeo personalizado" />
+      <div className="christmas-result-actions"><a className="button button-green" href={`/api/checkout/orders/${orderId}/download`}><ArrowDown size={16} /> Baixar meu vídeo</a><button className="button button-share" type="button" disabled={sharing} onClick={() => void shareVideo()}>{sharing ? 'Preparando…' : 'Compartilhar vídeo'}</button></div>
+      <p>Sua surpresa está pronta!</p>
+    </div>}
+    {retryAllowed && <button className="button button-green christmas-retry" type="button" onClick={() => void onRetry?.().catch((retryError) => setMessage(retryError instanceof Error ? retryError.message : 'Nova tentativa indisponível.'))}>Tentar preparar novamente</button>}
+    {message && <p className="christmas-feedback" role="status">{message}</p>}
+    <Link className="christmas-order-link" to={`/pedido/${orderId}`}>Acompanhar este pedido depois</Link>
+  </section>
+}
 
 function readStoredCheckoutPayment(): CheckoutPayment | null {
   try {
@@ -391,6 +531,7 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
   const product = draft ? products.find((item) => item.slug === draft.productSlug) : undefined
   const navigate = useNavigate()
   const [checkoutEnabled, setCheckoutEnabled] = useState<boolean | null>(null)
+  const [videoFulfillmentReady, setVideoFulfillmentReady] = useState<boolean | null>(null)
   const [checkoutStatusMessage, setCheckoutStatusMessage] = useState('')
   const [customer, setCustomer] = useState({ name: '', email: '', document: '', phone: '' })
   const [consent, setConsent] = useState(false)
@@ -412,6 +553,10 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
   }, [payment])
 
   useEffect(() => {
+    if (payment?.productSlug === 'video-papai-noel') rememberVideoOrder(payment.orderId)
+  }, [payment?.orderId, payment?.productSlug])
+
+  useEffect(() => {
     let active = true
     const controller = new AbortController()
     const timeout = window.setTimeout(() => controller.abort(), 5_000)
@@ -421,12 +566,15 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
         if (!response.ok) throw new Error(`O servidor de pagamento respondeu com HTTP ${response.status}.`)
         return response.json()
       })
-      .then((data: { enabled?: boolean; databaseReady?: boolean | null }) => {
+      .then((data: { enabled?: boolean; databaseReady?: boolean | null; videoFulfillmentReady?: boolean }) => {
         if (!active) return
         const enabled = data.enabled === true
         setCheckoutEnabled(enabled)
+        setVideoFulfillmentReady(data.videoFulfillmentReady === true)
         setCheckoutStatusMessage(data.databaseReady === false
           ? 'O banco ou as tabelas do checkout não estão acessíveis. Confira a configuração do Supabase em produção.'
+          : data.videoFulfillmentReady !== true
+            ? 'A migration de produção do vídeo ainda não está aplicada neste banco.'
           : enabled ? '' : 'O servidor ainda não habilitou o pagamento Pix.')
       })
       .catch((statusError: unknown) => {
@@ -453,12 +601,15 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
   }, [payment?.pixCode])
 
   useEffect(() => {
-    const terminalStatuses = ['completed', 'failed', 'refused', 'three_ds_failed', 'refunding', 'refunded', 'chargeback', 'med']
-    if (!paymentOrderId || (paymentVerified && terminalStatuses.includes(currentPaymentStatus ?? ''))) return
+    const failedStatuses = ['failed', 'refused', 'three_ds_failed', 'refunding', 'refunded', 'chargeback', 'med']
+    const settled = paymentVerified && (failedStatuses.includes(currentPaymentStatus ?? '')
+      || (currentPaymentStatus === 'completed' && payment?.productSlug !== 'video-papai-noel')
+      || (currentPaymentStatus === 'completed' && payment?.videoReady === true))
+    if (!paymentOrderId || settled) return
     let active = true
     const checkStatus = async () => {
       try {
-        const response = await fetch(`/api/checkout/orders/${paymentOrderId}`)
+        const response = await fetch(`/api/checkout/orders/${paymentOrderId}`, { credentials: 'same-origin' })
         if (!response.ok) return
         const data = await response.json()
         if (active && data.orderId === paymentOrderId && typeof data.pixCode === 'string'
@@ -470,15 +621,21 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
             paymentStatus: data.paymentStatus,
             productSlug: data.productSlug,
             amountCents: data.amountCents,
+            productionStatus: data.productionStatus,
+            productionProgress: data.productionProgress,
+            productionStage: data.productionStage,
+            productionError: data.productionError,
+            videoReady: data.videoReady,
+            workerOnline: data.workerOnline,
           })
           setPaymentVerified(true)
         }
       } catch {}
     }
     void checkStatus()
-    const timer = window.setInterval(checkStatus, 30_000)
+    const timer = window.setInterval(checkStatus, 15_000)
     return () => { active = false; window.clearInterval(timer) }
-  }, [paymentOrderId, paymentVerified, currentPaymentStatus])
+  }, [paymentOrderId, paymentVerified, currentPaymentStatus, payment?.productSlug, payment?.videoReady])
 
   const updateCustomer = (field: keyof typeof customer, value: string) => {
     setCustomer((current) => ({ ...current, [field]: value }))
@@ -523,6 +680,19 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
     }
   }
 
+  const retryProduction = async () => {
+    if (!payment) return
+    const response = await fetch(`/api/checkout/orders/${payment.orderId}/retry`, {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    })
+    const result = await response.json()
+    if (!response.ok) throw new Error(result.error ?? 'Nova tentativa indisponível.')
+    const statusResponse = await fetch(`/api/checkout/orders/${payment.orderId}`, { credentials: 'same-origin' })
+    const statusData = await statusResponse.json()
+    if (!statusResponse.ok) throw new Error(statusData.error ?? 'Status do pedido indisponível.')
+    setPayment((current) => current ? { ...current, ...statusData } : current)
+  }
+
   const paymentConfirmed = paymentVerified && payment?.paymentStatus === 'completed'
   const paymentFailed = paymentVerified && ['failed', 'refused', 'three_ds_failed', 'refunding', 'refunded', 'chargeback', 'med'].includes(payment?.paymentStatus ?? '')
   const startAnotherPurchase = () => {
@@ -548,7 +718,10 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
                 <span className="status-icon">{paymentConfirmed ? <Check size={21} /> : paymentFailed ? <LockKeyhole size={21} /> : <QrCode size={21} />}</span>
                 <div><b>{!paymentVerified ? 'Verificando pedido' : paymentConfirmed ? 'Pagamento confirmado' : paymentFailed ? 'Pagamento não confirmado' : 'Pix aguardando pagamento'}</b><p>Pedido {payment.orderId}</p></div>
               </div>
-              {!paymentVerified ? <p className="payment-followup">Estamos confirmando o status com o servidor antes de exibir os dados do Pix.</p> : paymentConfirmed ? <p className="payment-followup">Recebemos a confirmação da SyncPay. Guarde o número do pedido para falar com o atendimento.</p> : paymentFailed ? <p className="payment-followup">Este Pix não foi confirmado. Você pode iniciar uma nova cobrança.</p> : <>
+              {!paymentVerified ? <p className="payment-followup">Estamos confirmando o status com o servidor antes de exibir os dados do Pix.</p> : paymentConfirmed ? <>
+                <p className="payment-followup">Recebemos a confirmação da SyncPay. Guarde o número do pedido para falar com o atendimento.</p>
+                {payment.productSlug === 'video-papai-noel' && <VideoOrderExperience orderId={payment.orderId} data={payment} onRetry={retryProduction} />}
+              </> : paymentFailed ? <p className="payment-followup">Este Pix não foi confirmado. Você pode iniciar uma nova cobrança.</p> : <>
                 <p className="pix-instructions">Leia o QR Code no aplicativo do banco ou copie o código Pix.</p>
                 {qrCode && <img className="pix-qr-code" src={qrCode} alt="QR Code Pix para pagamento" />}
                 <button className="button button-green pix-copy-button" type="button" onClick={copyPixCode}><Copy size={16} />{copied ? 'Código copiado' : 'Copiar código Pix'}</button>
@@ -557,8 +730,8 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
               </>}
               {(paymentConfirmed || paymentFailed) && <button className="button button-green checkout-new-purchase" type="button" onClick={startAnotherPurchase}>{paymentConfirmed ? 'Comprar outra experiência' : 'Tentar outro Pix'}</button>}
             </div>
-          ) : !product || !draft ? <div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>Escolha uma experiência</b><p>Selecione e personalize uma experiência antes de continuar.</p></div></div> : product.needsPhoto ? <div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>Envio de foto ainda não disponível</b><p>Esta experiência depende de uma foto. Não é possível cobrar por ela até o upload seguro ser configurado.</p></div></div> : checkoutEnabled === false ? (
-            <div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>Checkout Pix ainda não habilitado</b><p>{checkoutStatusMessage || 'O pagamento será liberado quando a API, o banco e as configurações do servidor estiverem prontos.'}</p></div></div>
+          ) : !product || !draft ? <div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>Escolha uma experiência</b><p>Selecione e personalize uma experiência antes de continuar.</p></div></div> : product.needsPhoto ? <div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>Envio de foto ainda não disponível</b><p>Esta experiência depende de uma foto. Não é possível cobrar por ela até o upload seguro ser configurado.</p></div></div> : checkoutEnabled === false || (product.slug === 'video-papai-noel' && videoFulfillmentReady === false) ? (
+            <div className="checkout-status"><span className="status-icon"><LockKeyhole size={21} /></span><div><b>{product.slug === 'video-papai-noel' && videoFulfillmentReady === false ? 'Produção de vídeo ainda não configurada' : 'Checkout Pix ainda não habilitado'}</b><p>{checkoutStatusMessage || 'O pagamento será liberado quando a API, o banco e as configurações do servidor estiverem prontos.'}</p></div></div>
           ) : checkoutEnabled === null ? (
             <div className="checkout-status"><span className="status-icon"><QrCode size={21} /></span><div><b>Verificando o checkout</b><p>Estamos verificando a disponibilidade do pagamento Pix.</p></div></div>
           ) : (
@@ -589,11 +762,25 @@ export function CheckoutPage({ draft }: { draft: PersonalizationDraft | null }) 
 }
 
 export function OrdersPage() {
-  return <section className="page-width inner-page orders-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Meus pedidos</span></div><div className="orders-layout"><div className="orders-copy"><span className="eyebrow">ACOMPANHAMENTO</span><h1>Nenhum pedido<br /><em>para consultar.</em></h1><p>O acompanhamento estará disponível quando as compras pelo site forem abertas.</p></div><aside className="orders-lookup"><span className="eyebrow">CONSULTA DE PEDIDOS</span><h2>Nenhum pedido para consultar</h2><p>Esta página não recebe e-mail ou número de pedido. Nenhum pedido ou pagamento foi criado pelo site.</p><Link className="button button-green" to="/experiencias">Explorar experiências <ArrowRight size={16} /></Link></aside></div></section>
+  const navigate = useNavigate()
+  const [orderCode, setOrderCode] = useState('')
+  const [recentOrders] = useState(readRecentVideoOrders)
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (/^[a-f\d]{32}$/i.test(orderCode.trim())) navigate(`/pedido/${orderCode.trim()}`)
+  }
+  return <section className="page-width inner-page orders-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Meus pedidos</span></div><div className="orders-layout"><div className="orders-copy"><span className="eyebrow">ACOMPANHAMENTO</span><h1>Sua surpresa,<br /><em>em cada etapa.</em></h1><p>Consulte status usando mesmo navegador e sessão usados na compra.</p></div><aside className="orders-lookup"><span className="eyebrow">CONSULTA PRIVADA</span><h2>Encontrar pedido</h2><form className="orders-lookup-form" onSubmit={submit}><label className="field">Código do pedido<input required inputMode="text" autoComplete="off" pattern="[a-fA-F0-9]{32}" maxLength={32} value={orderCode} onChange={(event) => setOrderCode(event.target.value)} placeholder="32 caracteres" /></label><button className="button button-green" type="submit">Consultar pedido <ArrowRight size={16} /></button></form><p>O código fica no checkout e nesta lista neste navegador. A consulta exige sessão da compra.</p>{recentOrders.length > 0 && <div className="recent-order-list"><b>Pedidos recentes neste dispositivo</b>{recentOrders.map((code) => <Link key={code} to={`/pedido/${code}`}>Pedido {code} <ArrowRight size={14} /></Link>)}</div>}<Link className="text-link" to="/experiencias">Explorar experiências <ArrowRight size={15} /></Link></aside></div></section>
 }
 export function OrderStatusPage() {
   const { code } = useParams()
-  return <section className="page-width inner-page simple-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><span>Acompanhamento</span></div><div className="simple-card"><span className="simple-icon"><Clock3 size={22} /></span><span className="eyebrow">ACOMPANHAMENTO</span><h1>Acompanhamento<br /><em>não disponível.</em></h1><p>{code ? `Código informado: ${code}.` : 'A confirmação do pagamento aparece na sessão do checkout.'} A busca de pedidos por código ainda não está conectada.</p><div className="notice-box"><LockKeyhole size={17} /><span>Guarde o código do pedido e o e-mail usado na compra.</span></div><Link to="/experiencias" className="button button-green">Voltar ao catálogo <ArrowRight size={16} /></Link></div></section>
+  const status = useOrderProgress(code ?? null)
+  const validCode = /^[a-f\d]{32}$/i.test(code ?? '')
+  return <section className="page-width inner-page simple-page"><div className="breadcrumb"><Link to="/">Início</Link><span>/</span><Link to="/pedidos">Meus pedidos</Link><span>/</span><span>Acompanhamento</span></div><div className="simple-card order-status-page"><span className="simple-icon"><Clock3 size={22} /></span><span className="eyebrow">ACOMPANHAMENTO</span><h1>Seu pedido,<br /><em>com cuidado.</em></h1>{!validCode ? <p>O código do pedido é inválido.</p> : status.loading && !status.data ? <p>Consultando pedido seguro…</p> : status.error ? <><p>{status.error}</p><div className="notice-box"><LockKeyhole size={17} /><span>Abra pedido neste navegador usado na compra.</span></div></> : status.data?.productSlug === 'video-papai-noel' ? <VideoOrderExperience orderId={status.data.orderId} data={status.data} onRetry={async () => {
+    const response = await fetch(`/api/checkout/orders/${status.data!.orderId}/retry`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    const result = await response.json()
+    if (!response.ok) throw new Error(result.error ?? 'Nova tentativa indisponível.')
+    await status.refresh()
+  }} /> : status.data ? <><p>Pagamento: {status.data.paymentStatus}. Pedido {status.data.orderId}.</p><Link to="/experiencias" className="button button-green">Voltar ao catálogo <ArrowRight size={16} /></Link></> : <p>Consulta aguardando resposta do servidor.</p>}<Link to="/pedidos" className="text-link">Consultar outro pedido <ArrowRight size={15} /></Link></div></section>
 }
 
 export function FaqPage() {

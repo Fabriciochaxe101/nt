@@ -969,10 +969,80 @@ button.studio-list-row { cursor: pointer; }
 .studio-watermark.bottom { bottom: 6%; }
 .studio-story-controls { display: flex; justify-content: center; align-items: center; gap: 14px; color: #66705f; font-size: 10px; }
 .studio-story-controls button { min-width: 90px; }
+.studio-narration-preview { padding: 9px 11px; color: #f7ebcf !important; background: rgba(18, 39, 29, .94); line-height: 1.6; }
+.studio-video-orders { display: grid; grid-template-columns: minmax(240px, .75fr) minmax(0, 1.5fr); gap: 14px; align-items: start; }
+.studio-video-order-detail { min-width: 0; }
+.studio-status-pill { padding: 6px 9px; border: 1px solid #d8dfd2; color: #49614b; background: #f3f7ef; font-size: 9px; white-space: nowrap; }
+.studio-status-pill.failed { border-color: #e3c6bd; color: #813e35; background: #f7ece8; }
+.studio-status-pill.awaiting_review { border-color: #e8d7ad; color: #76602f; background: #fbf6e7; }
+.studio-video-order-data { margin: 14px 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.studio-video-order-data > span { min-width: 0; display: grid; gap: 4px; color: #62685d; font-size: 10px; overflow-wrap: anywhere; }
+.studio-video-order-data b { color: #384a3c; font-size: 9px; }
+.studio-order-audio { margin-top: 10px; display: grid; gap: 6px; color: #62685d; font-size: 10px; }
+.studio-order-audio audio { width: 100%; }
+.studio-order-video { width: min(340px, 100%); margin: 14px auto; background: #171b17; }
+.studio-order-video video { width: 100%; max-height: 60vh; display: block; object-fit: contain; }
+.studio-order-upload { margin-top: 14px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
+.studio-order-upload > button { min-height: 37px; }
+.christmas-order-card { position: relative; isolation: isolate; max-width: 700px; margin: 20px auto 0; padding: clamp(22px, 5vw, 42px); overflow: hidden; border: 1px solid rgba(214, 186, 116, .5); color: #fff8e8; background: radial-gradient(ellipse at 50% -10%, rgba(81, 131, 94, .42), transparent 55%), linear-gradient(145deg, #143728, #0f261e 70%); box-shadow: 0 18px 45px rgba(20, 43, 31, .16); text-align: center; }
+.christmas-order-card > :not(.christmas-snow) { position: relative; z-index: 2; }
+.christmas-order-card > .eyebrow { color: #dfc47d; font-size: 9px; letter-spacing: .13em; }
+.christmas-order-card h2 { max-width: 520px; margin: 14px auto 8px; color: #fff8e8; font: 500 clamp(25px, 6vw, 39px)/1.12 var(--serif); }
+.christmas-order-card > p { max-width: 490px; margin: 8px auto 0; color: rgba(255, 248, 232, .78); font-size: 12px; line-height: 1.65; }
+.christmas-order-art { position: relative; width: 210px; height: 132px; margin: 0 auto 8px; }
+.christmas-santa { position: absolute; top: 14px; left: 50%; font-size: 76px; filter: drop-shadow(0 8px 14px rgba(0, 0, 0, .26)); transform: translateX(-50%); animation: santa-float 3.6s ease-in-out infinite; }
+.christmas-gift { position: absolute; bottom: 8px; font-size: 30px; filter: drop-shadow(0 0 12px rgba(241, 197, 91, .55)); animation: gift-glow 2.4s ease-in-out infinite alternate; }
+.christmas-gift.gift-one { left: 20px; }
+.christmas-gift.gift-two { right: 19px; animation-delay: .8s; }
+.christmas-star { position: absolute; color: #f1d784; font-size: 24px; animation: star-twinkle 1.7s ease-in-out infinite alternate; }
+.christmas-star.star-one { top: 8px; left: 22px; }
+.christmas-star.star-two { top: 18px; right: 18px; animation-delay: .5s; }
+.christmas-snow { position: absolute; z-index: 1; inset: 0; overflow: hidden; pointer-events: none; }
+.snowflake { position: absolute; top: -20px; color: rgba(255, 255, 255, .72); font-size: 11px; animation: snow-fall 7s linear infinite; }
+.snowflake-1 { left: 6%; animation-delay: -1s; animation-duration: 8s; }
+.snowflake-2 { left: 14%; animation-delay: -4s; animation-duration: 6s; }
+.snowflake-3 { left: 25%; animation-delay: -2s; animation-duration: 9s; }
+.snowflake-4 { left: 36%; animation-delay: -6s; animation-duration: 7s; }
+.snowflake-5 { left: 48%; animation-delay: -3s; animation-duration: 8.5s; }
+.snowflake-6 { left: 59%; animation-delay: -5s; animation-duration: 6.5s; }
+.snowflake-7 { left: 68%; animation-delay: -2.5s; animation-duration: 9s; }
+.snowflake-8 { left: 77%; animation-delay: -7s; animation-duration: 7.5s; }
+.snowflake-9 { left: 88%; animation-delay: -3.5s; animation-duration: 8s; }
+.snowflake-10 { left: 95%; animation-delay: -1.5s; animation-duration: 6s; }
+.snowflake-11 { left: 42%; animation-delay: -4.5s; animation-duration: 10s; }
+.snowflake-12 { left: 82%; animation-delay: -5.5s; animation-duration: 9.5s; }
+.christmas-progress-wrap { max-width: 460px; margin: 23px auto 0; text-align: left; }
+.christmas-progress-label { margin-bottom: 7px; display: flex; justify-content: space-between; align-items: center; color: #fff8e8; font-size: 10px; }
+.christmas-progress-label strong { color: #f1d784; font-size: 12px; }
+.christmas-progress-wrap progress { width: 100%; height: 11px; display: block; overflow: hidden; border: 1px solid rgba(255, 255, 255, .25); border-radius: 20px; background: rgba(255, 255, 255, .12); }
+.christmas-progress-wrap progress::-webkit-progress-bar { border-radius: 20px; background: rgba(255, 255, 255, .12); }
+.christmas-progress-wrap progress::-webkit-progress-value { border-radius: 20px; background: linear-gradient(90deg, #ba4a3e, #e7c46b); transition: width .6s ease; }
+.christmas-progress-wrap progress::-moz-progress-bar { border-radius: 20px; background: linear-gradient(90deg, #ba4a3e, #e7c46b); }
+.christmas-progress-wrap > p { margin: 7px 0 0; color: rgba(255, 248, 232, .58); font-size: 9px; line-height: 1.5; }
+.christmas-result { width: min(360px, 100%); margin: 20px auto 0; }
+.christmas-result video { width: 100%; max-height: 65vh; display: block; background: #070d0a; }
+.christmas-result-actions { margin-top: 12px; display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
+.button-share { min-height: 42px; padding: 0 15px; border: 1px solid rgba(255, 255, 255, .38); color: #fff8e8; background: rgba(255, 255, 255, .08); font: 11px var(--sans); cursor: pointer; }
+.button-share:disabled { opacity: .55; cursor: wait; }
+.christmas-result > p { margin-top: 12px; color: #f1d784; font: 500 20px var(--serif); }
+.christmas-retry { margin-top: 18px; }
+.christmas-feedback { color: #ffe6a7 !important; }
+.christmas-order-link { margin-top: 18px; display: inline-block; color: #f1d784; font-size: 10px; text-decoration: underline; text-underline-offset: 3px; }
+.orders-lookup-form { display: grid; gap: 10px; }
+.recent-order-list { margin: 18px 0; display: grid; gap: 7px; }
+.recent-order-list > b { margin-bottom: 2px; color: #566153; font-size: 10px; }
+.recent-order-list a { display: flex; justify-content: space-between; gap: 8px; color: #47624a; font-size: 10px; overflow-wrap: anywhere; }
+.order-status-page { max-width: 720px; }
+
+@keyframes santa-float { 0%, 100% { transform: translate(-50%, 0) rotate(-2deg); } 50% { transform: translate(-50%, -7px) rotate(2deg); } }
+@keyframes gift-glow { from { transform: translateY(0); filter: drop-shadow(0 0 5px rgba(241, 197, 91, .3)); } to { transform: translateY(-4px); filter: drop-shadow(0 0 15px rgba(241, 197, 91, .8)); } }
+@keyframes star-twinkle { from { opacity: .45; transform: scale(.82) rotate(0); } to { opacity: 1; transform: scale(1.12) rotate(18deg); } }
+@keyframes snow-fall { 0% { transform: translate3d(0, -10px, 0) rotate(0); opacity: 0; } 12% { opacity: .8; } 88% { opacity: .65; } 100% { transform: translate3d(22px, 460px, 0) rotate(250deg); opacity: 0; } }
 
 @media (max-width: 900px) {
   .studio-inline-form.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .studio-upload { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .studio-video-orders { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
   .studio-grid.two, .studio-grid.three, .studio-inline-form.two, .studio-inline-form.three,
@@ -982,4 +1052,10 @@ button.studio-list-row { cursor: pointer; }
   .studio-preview-modal { inset: 2vh 2vw; padding: 11px; }
   .studio-story-controls { flex-wrap: wrap; }
   .studio-story-controls span { order: -1; width: 100%; text-align: center; }
+  .studio-video-order-data { grid-template-columns: minmax(0, 1fr); }
+  .studio-order-upload { grid-template-columns: minmax(0, 1fr); }
+  .christmas-order-card { margin-inline: -8px; padding: 22px 15px; }
+  .christmas-order-art { transform: scale(.92); transform-origin: center top; }
+  .christmas-result-actions { flex-direction: column; }
+  .christmas-result-actions > * { width: 100%; }
 }

@@ -33,7 +33,7 @@ function removeControlCharacters(value) {
   }).join('')
 }
 
-export function runProcess(command, args, { timeoutMs = 600000, signal, onStdout } = {}) {
+export function runProcess(command, args, { timeoutMs = 600000, signal, onStdout, onStderr } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     let stderr = ''
@@ -46,7 +46,9 @@ export function runProcess(command, args, { timeoutMs = 600000, signal, onStdout
 
     child.stdout.on('data', (chunk) => onStdout?.(chunk.toString('utf8')))
     child.stderr.on('data', (chunk) => {
-      stderr = (stderr + chunk.toString('utf8')).slice(-MAX_STDERR_BYTES)
+      const text = chunk.toString('utf8')
+      stderr = (stderr + text).slice(-MAX_STDERR_BYTES)
+      onStderr?.(text)
     })
     child.on('error', (error) => {
       if (settled) return
@@ -133,8 +135,9 @@ function expandTemplate(template, personalization) {
     conquista: personalization.achievements ?? '',
     presente: personalization.chosen_settings?.presente ?? '',
     cidade: personalization.chosen_settings?.cidade ?? '',
+    interesse: personalization.interests ?? '',
   }
-  return template.replace(/{{\s*(nome|idade|mensagem|conquista|presente|cidade)\s*}}/g, (_match, key) => removeControlCharacters(values[key]))
+  return template.replace(/{{\s*(nome|idade|mensagem|conquista|presente|cidade|interesse)\s*}}/g, (_match, key) => removeControlCharacters(values[key]))
 }
 
 async function renderClip({ scene, input, audioPath, musicPath, photoPath, personalization, outputPath, tempDir, watermarkText, watermarkSettings, options, signal }) {
@@ -225,27 +228,36 @@ async function renderClip({ scene, input, audioPath, musicPath, photoPath, perso
   }
 
   const audioLabels = []
-  if (probe.hasAudio) {
-    filterParts.push('[0:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[abase]')
+  const audioSettings = scene.audio_settings ?? {}
+  if (probe.hasAudio && audioSettings.removeOriginalAudio !== true) {
+    const originalVolume = boundedNumber(audioSettings.originalAudioVolume, 1, 0, 2)
+    filterParts.push(`[0:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${originalVolume}[abase]`)
     audioLabels.push('[abase]')
   }
   if (narrationInput !== null) {
-    const volume = boundedNumber(scene.audio_settings?.narrationVolume, 1, 0, 2)
-    filterParts.push(`[${narrationInput}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${volume},apad,atrim=duration=${formatSeconds(duration)}[avoice]`)
+    const volume = boundedNumber(audioSettings.narrationVolume, 1, 0, 2)
+    const offset = boundedNumber(audioSettings.audioOffsetSeconds, 0, -30, 30)
+    const offsetFilter = offset > 0
+      ? `,adelay=${Math.round(offset * 1000)}|${Math.round(offset * 1000)}`
+      : offset < 0 ? `,atrim=start=${formatSeconds(Math.abs(offset))},asetpts=PTS-STARTPTS` : ''
+    filterParts.push(`[${narrationInput}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo${offsetFilter},volume=${volume},apad,atrim=duration=${formatSeconds(duration)}[avoice]`)
     audioLabels.push('[avoice]')
   }
   if (musicInput !== null) {
-    const volume = boundedNumber(scene.audio_settings?.musicVolume, 0.12, 0, 1)
+    const volume = boundedNumber(audioSettings.musicVolume, 0.12, 0, 1)
     filterParts.push(`[${musicInput}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${volume},atrim=duration=${formatSeconds(duration)}[amusic]`)
     audioLabels.push('[amusic]')
   }
-  if (!audioLabels.length) {
+  const silenceOnly = audioLabels.length === 0
+  if (silenceOnly) {
     const silenceInput = nextInput++
     args.push('-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000')
     filterParts.push(`[${silenceInput}:a]atrim=duration=${formatSeconds(duration)}[asilence]`)
     audioLabels.push('[asilence]')
   }
-  if (audioLabels.length === 1) {
+  if (silenceOnly) {
+    filterParts.push(`${audioLabels[0]}apad,atrim=duration=${formatSeconds(duration)}[aout]`)
+  } else if (audioLabels.length === 1) {
     filterParts.push(`${audioLabels[0]}apad,atrim=duration=${formatSeconds(duration)},loudnorm=I=-16:LRA=11:TP=-1.5[aout]`)
   } else {
     filterParts.push(`${audioLabels.join('')}amix=inputs=${audioLabels.length}:duration=longest:dropout_transition=2,apad,atrim=duration=${formatSeconds(duration)},loudnorm=I=-16:LRA=11:TP=-1.5[aout]`)
@@ -266,6 +278,7 @@ async function renderClip({ scene, input, audioPath, musicPath, photoPath, perso
 export async function renderSequence({
   scenes,
   mediaFiles,
+  narrationFiles = new Map(),
   personalization,
   outputPath,
   thumbnailPath,
@@ -301,7 +314,8 @@ export async function renderSequence({
     const scene = scenes[index]
     const input = mediaFiles.get(scene.video_base_asset_id)
     if (!input) throw new Error('A scene base asset is missing.')
-    const audioPath = scene.fixed_audio_asset_id ? mediaFiles.get(scene.fixed_audio_asset_id) : null
+    const audioPath = narrationFiles.get(scene.id)
+      ?? (scene.fixed_audio_asset_id ? mediaFiles.get(scene.fixed_audio_asset_id) : null)
     const photoPath = personalization.photo_media_id ? mediaFiles.get(personalization.photo_media_id) : null
     const musicPath = scene.audio_settings?.music_asset_id ? mediaFiles.get(scene.audio_settings.music_asset_id) : null
     const output = join(tempDir, `scene-${String(index).padStart(3, '0')}-${randomUUID()}.mp4`)

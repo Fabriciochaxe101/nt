@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createWriteStream, readFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { tmpdir } from 'node:os'
@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createMediaService } from '../server/media.mjs'
 import { getSupabaseClient } from '../server/supabase.mjs'
+import { ElevenLabsProvider, renderVoiceTemplate } from '../server/voice.mjs'
 import { probeMedia, renderSequence } from './render.mjs'
 import { runRetentionCleanup } from './retention.mjs'
 
@@ -33,6 +34,7 @@ loadEnvironment(join(projectRoot, '.env'))
 
 const db = getSupabaseClient()
 const media = createMediaService()
+const voiceProvider = new ElevenLabsProvider()
 const workerId = `${process.env.WORKER_NAME?.trim() || 'noel-worker'}-${randomUUID()}`.slice(0, 120)
 const concurrency = boundedInt(process.env.WORKER_CONCURRENCY, 1, 1, 8)
 const leaseSeconds = boundedInt(process.env.WORKER_LEASE_SECONDS, 120, 30, 900)
@@ -131,6 +133,14 @@ async function progressUpdater(job, controller) {
         checkpoints,
         lease_expires_at: new Date(now + leaseSeconds * 1000).toISOString(),
       })
+      try {
+        await db.from('store_orders').update({
+          production_status: 'preparing',
+          production_progress: Math.min(95, nextProgress),
+          production_stage: stage,
+          production_error: null,
+        }).eq('generation_order_id', job.order_id).neq('production_status', 'completed')
+      } catch {}
       lastProgress = nextProgress
       lastUpdatedAt = now
       job.current_stage = stage
@@ -156,14 +166,14 @@ async function assetLinkedToTemplate(asset, templateId) {
 }
 
 async function loadJobData(job) {
-  const order = await getRequiredRow('orders', 'id,public_id,product_id,template_id,template_version,production_status,payment_status,expires_at', job.order_id)
+  const order = await getRequiredRow('orders', 'id,public_id,product_id,template_id,template_version,production_status,payment_status,expires_at,store_order_id', job.order_id)
   if (!order.template_id || !order.template_version) throw new Error('Order has no template snapshot.')
   if (job.job_type === 'final' && order.payment_status !== 'paid') throw new Error('Final generation requires confirmed payment.')
   const personalization = await getRequiredRow(
     'personalizations', 'order_id,child_name,age,message,achievements,interests,additional_information,photo_media_id,chosen_settings',
     job.order_id,
   )
-  const { data: template } = await db.from('templates').select('id,slug,version,status,aspect_ratio,render_settings')
+  const { data: template } = await db.from('templates').select('id,slug,version,status,aspect_ratio,render_settings,voice_id')
     .eq('id', order.template_id).eq('version', order.template_version).maybeSingle()
   if (!template) throw new Error('Order template version is unavailable.')
   const { data: scenes, error: scenesError } = await db.from('template_scenes').select('*')
@@ -171,6 +181,30 @@ async function loadJobData(job) {
   if (scenesError || !scenes?.length) throw new Error('Template scenes are unavailable.')
   if (scenes.some((scene) => scene.scene_status !== 'ready' || !scene.video_base_asset_id)) {
     throw new Error('Template contains an unready scene.')
+  }
+
+  const { data: orderAudio, error: audioError } = await db.from('media_assets').select('*')
+    .eq('order_id', order.id).eq('category', 'order_audio').order('created_at').limit(40)
+  if (audioError) throw new Error('Personalized audio lookup failed.')
+  const orderAudioByScene = new Map((orderAudio ?? [])
+    .filter((asset) => typeof asset.metadata?.sceneId === 'string')
+    .map((asset) => [asset.metadata.sceneId, asset]))
+  const audioScenes = scenes.filter((scene) => scene.customization_types.includes('dynamic_audio'))
+  const scenesNeedingVoice = audioScenes.filter((scene) => scene.audio_settings?.narrationSource !== 'uploaded'
+    && !orderAudioByScene.has(scene.id))
+  if (job.job_type === 'final' && scenesNeedingVoice.some((scene) => !scene.narration_template)) {
+    throw new Error('Personalized narration is not configured for every scene.')
+  }
+  let voice = null
+  if (job.job_type === 'final' && scenesNeedingVoice.length) {
+    const { data, error } = template.voice_id
+      ? await db.from('voices').select('provider,voice_id,model_id,language,stability,similarity,speed,status').eq('id', template.voice_id).maybeSingle()
+      : { data: null, error: null }
+    if (error || !data || data.status !== 'active' || data.provider !== 'elevenlabs'
+        || data.voice_id !== 'zJ72ys7tsUtDi2rbhNPg' || data.model_id !== 'eleven_v4') {
+      throw new Error('Official Begonsi voice configuration is unavailable.')
+    }
+    voice = data
   }
 
   const assetIds = new Set()
@@ -181,10 +215,7 @@ async function loadJobData(job) {
     if (musicId) assetIds.add(musicId)
   }
   if (personalization.photo_media_id) assetIds.add(personalization.photo_media_id)
-  const { data: orderAudio, error: audioError } = await db.from('media_assets').select('*')
-    .eq('order_id', order.id).eq('category', 'order_audio').order('created_at').limit(1)
-  if (audioError) throw new Error('Personalized audio lookup failed.')
-  if (orderAudio?.length) assetIds.add(orderAudio[0].id)
+  for (const asset of orderAudio ?? []) assetIds.add(asset.id)
 
   const { data: assets, error: assetsError } = await db.from('media_assets').select('*').in('id', [...assetIds])
   if (assetsError || assets?.length !== assetIds.size) throw new Error('Required media asset is unavailable.')
@@ -208,9 +239,6 @@ async function loadJobData(job) {
         throw new Error('Scene music asset failed validation.')
       }
     }
-    if (scene.customization_types.includes('dynamic_audio') && !orderAudio?.length) {
-      throw new Error('Personalized voice is not configured for this scene.')
-    }
     if (scene.customization_types.includes('dynamic_photo') && !personalization.photo_media_id) {
       throw new Error('This scene requires a customer photo.')
     }
@@ -219,11 +247,11 @@ async function loadJobData(job) {
     const photo = byId.get(personalization.photo_media_id)
     if (!photo || photo.orderId !== order.id || photo.category !== 'order_photo') throw new Error('Customer photo failed validation.')
   }
-  if (orderAudio?.length) {
-    const audio = byId.get(orderAudio[0].id)
+  for (const asset of orderAudio ?? []) {
+    const audio = byId.get(asset.id)
     if (!audio || audio.orderId !== order.id || audio.category !== 'order_audio') throw new Error('Personalized audio failed validation.')
   }
-  return { order, template, personalization, scenes, assets: byId, orderAudio: orderAudio?.[0] ?? null }
+  return { order, template, personalization, scenes, assets: byId, orderAudio: orderAudio ?? [], orderAudioByScene, voice }
 }
 
 async function processJob(job) {
@@ -252,10 +280,11 @@ async function processJob(job) {
   const insertedAssetIds = []
   try {
     await reportProgress(5, 'loading_order')
-    const { order, template, personalization, scenes, assets, orderAudio } = await loadJobData(job)
+    const { order, template, personalization, scenes, assets, orderAudioByScene, voice } = await loadJobData(job)
     const root = resolve(tempRoot)
     workingDirectory = await mkdtemp(join(root, 'noel-magico-worker-'))
     const localMedia = new Map()
+    const narrationFiles = new Map()
     let fileIndex = 0
 
     for (const asset of assets.values()) {
@@ -266,14 +295,77 @@ async function processJob(job) {
       await reportProgress(10 + Math.round(localMedia.size / assets.size * 12), 'downloading_assets')
     }
 
-    if (orderAudio) {
-      const audioPath = localMedia.get(orderAudio.id)
-      const duration = await probeMedia(audioPath).then((probe) => probe.duration)
-      for (const scene of scenes.filter((item) => item.customization_types.includes('dynamic_audio'))) {
-        if (duration > Number(scene.duration_seconds) + 0.05) {
-          throw new Error('Personalized speech exceeds scene duration; shorten approved narration.')
+    const personalizationValues = {
+      nome: personalization.child_name || 'meu querido',
+      idade: personalization.age === null || personalization.age === undefined ? '' : String(personalization.age),
+      mensagem: personalization.message?.trim() || 'muita alegria e carinho',
+      conquista: personalization.achievements?.trim() || 'todas as coisas incríveis que você faz',
+      presente: personalization.chosen_settings?.presente || 'uma surpresa especial',
+      cidade: personalization.chosen_settings?.cidade || 'sua casa',
+      interesse: personalization.interests?.trim() || 'tudo o que você ama',
+    }
+    const audioScenes = scenes.filter((scene) => scene.customization_types.includes('dynamic_audio'))
+    const paidDays = job.job_type === 'final'
+      ? await retentionSetting('paid_media_retention_days', 30, 1, 3650) : null
+    const narrationExpiresAt = paidDays === null ? null
+      : new Date(Date.now() + paidDays * 86400000).toISOString()
+    for (let index = 0; index < audioScenes.length; index += 1) {
+      const scene = audioScenes[index]
+      const manualAudio = orderAudioByScene.get(scene.id)
+      if (manualAudio) {
+        const audioPath = localMedia.get(manualAudio.id)
+        if (!audioPath) throw new Error('Uploaded scene narration is unavailable.')
+        const probe = await probeMedia(audioPath)
+        const offset = Number(scene.audio_settings?.audioOffsetSeconds ?? 0)
+        const effectiveDuration = probe.duration - Math.max(0, -offset)
+        const availableDuration = Number(scene.duration_seconds) - Math.max(0, offset)
+        if (!probe.hasAudio || effectiveDuration > availableDuration + 0.05) {
+          throw new Error('Personalized speech exceeds scene duration; shorten narration or adjust its audio offset.')
         }
+        narrationFiles.set(scene.id, audioPath)
+        continue
       }
+      if (scene.audio_settings?.narrationSource === 'uploaded') continue
+      if (job.job_type !== 'final') continue
+      if (!voice) throw new Error('Official Begonsi voice configuration is unavailable.')
+      await reportProgress(22 + Math.round((index / Math.max(1, audioScenes.length)) * 8), 'generating_narration')
+      const text = renderVoiceTemplate(scene.narration_template, personalizationValues)
+      const result = await voiceProvider.synthesize({
+        text,
+        voiceId: 'zJ72ys7tsUtDi2rbhNPg',
+        modelId: 'eleven_v4',
+        language: voice.language || 'pt-BR',
+        settings: { stability: voice.stability, similarity: voice.similarity, speed: voice.speed },
+      })
+      const audioPath = join(workingDirectory, `narration-${scene.id}-${randomUUID()}.mp3`)
+      await writeFile(audioPath, result.audio, { flag: 'wx' })
+      const narrationAsset = await media.uploadFile({
+        path: audioPath,
+        category: 'order_audio',
+        orderId: order.id,
+        metadata: {
+          jobId: job.id,
+          sceneId: scene.id,
+          source: 'elevenlabs',
+          voiceId: 'zJ72ys7tsUtDi2rbhNPg',
+          modelId: 'eleven_v4',
+          textLength: text.length,
+        },
+      })
+      const { error: narrationError } = await db.from('media_assets')
+        .insert(mediaInsertRecord(narrationAsset, narrationExpiresAt, order.id))
+      if (narrationError) {
+        try { await media.deleteAsset(narrationAsset) } catch {}
+        throw new Error('Generated narration could not be registered.')
+      }
+      const probe = await probeMedia(audioPath)
+      const offset = Number(scene.audio_settings?.audioOffsetSeconds ?? 0)
+      const effectiveDuration = probe.duration - Math.max(0, -offset)
+      const availableDuration = Number(scene.duration_seconds) - Math.max(0, offset)
+      if (!probe.hasAudio || effectiveDuration > availableDuration + 0.05) {
+        throw new Error('Personalized speech exceeds scene duration; shorten narration or adjust its audio offset.')
+      }
+      narrationFiles.set(scene.id, audioPath)
     }
 
     const outputPath = join(workingDirectory, `result-${randomUUID()}.mp4`)
@@ -287,10 +379,9 @@ async function processJob(job) {
       : false
     await reportProgress(24, 'rendering')
     const renderResult = await renderSequence({
-      scenes: scenes.map((scene) => scene.customization_types.includes('dynamic_audio')
-        ? { ...scene, fixed_audio_asset_id: orderAudio.id }
-        : scene),
+      scenes,
       mediaFiles: localMedia,
+      narrationFiles,
       personalization,
       outputPath,
       thumbnailPath,
@@ -310,8 +401,6 @@ async function processJob(job) {
     await reportProgress(98, 'uploading_result')
     const previewHours = job.job_type === 'preview'
       ? await retentionSetting('preview_ttl_hours', 24, 1, 168) : null
-    const paidDays = job.job_type === 'final'
-      ? await retentionSetting('paid_media_retention_days', 30, 1, 3650) : null
     const configuredExpiry = Date.now() + (job.job_type === 'preview' ? previewHours * 3600000 : paidDays * 86400000)
     const expiresAt = new Date(job.job_type === 'preview' && order.expires_at
       ? Math.min(configuredExpiry, new Date(order.expires_at).getTime())
@@ -336,12 +425,23 @@ async function processJob(job) {
     if (thumbnailError) throw new Error('Rendered thumbnail could not be registered.')
     insertedAssetIds.push(storedThumbnail.id)
 
-    const orderStatus = job.job_type === 'preview' ? 'preview_ready' : 'completed'
+    const orderStatus = job.job_type === 'preview' ? 'preview_ready' : order.store_order_id ? 'paid' : 'completed'
     const { error: orderError } = await db.from('orders').update({
       production_status: orderStatus,
       ...(job.job_type === 'final' ? { expires_at: expiresAt } : {}),
     }).eq('id', order.id)
     if (orderError) throw new Error('Order status could not be updated.')
+
+    if (job.job_type === 'final' && order.store_order_id) {
+      const { data: linkedOrder, error: storeOrderError } = await db.from('store_orders').update({
+        final_asset_id: storedResult.id,
+        production_status: 'awaiting_review',
+        production_progress: 95,
+        production_stage: 'awaiting_review',
+        production_error: null,
+      }).eq('id', order.store_order_id).eq('payment_status', 'completed').select('id').maybeSingle()
+      if (storeOrderError || !linkedOrder) throw new Error('Generated result could not be linked to the paid order.')
+    }
 
     await updateJob(job, workerId, {
       status: 'completed',
@@ -383,6 +483,11 @@ async function processJob(job) {
         lease_expires_at: null,
       })
       await db.from('orders').update({ production_status: retry ? 'queued' : 'failed' }).eq('id', job.order_id)
+      await db.from('store_orders').update({
+        production_status: retry ? 'preparing' : 'failed',
+        production_stage: retry ? 'retry_wait' : 'failed',
+        production_error: errorCode,
+      }).eq('generation_order_id', job.order_id).neq('production_status', 'completed')
     } catch {}
     console.error(JSON.stringify({ event: 'job_failed', jobId: job.id, code: errorCode, retry }))
   } finally {
@@ -421,6 +526,16 @@ async function maybeRunRetentionCleanup() {
   }
 }
 
+async function publishWorkerHeartbeat() {
+  const { error } = await db.from('app_settings').upsert({
+    setting_key: 'render_worker_heartbeat',
+    value: { workerId, pid: process.pid },
+    is_public: false,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: 'setting_key' })
+  if (error) throw new Error('Worker heartbeat update failed.')
+}
+
 async function workerLoop() {
   while (!shuttingDown.value) {
     try {
@@ -437,5 +552,11 @@ async function workerLoop() {
 process.on('SIGINT', () => { shuttingDown.value = true })
 process.on('SIGTERM', () => { shuttingDown.value = true })
 
+await publishWorkerHeartbeat().catch(() => console.error(JSON.stringify({ event: 'worker_heartbeat_unavailable' })))
+const heartbeatTimer = setInterval(() => {
+  void publishWorkerHeartbeat().catch(() => console.error(JSON.stringify({ event: 'worker_heartbeat_unavailable' })))
+}, 15000)
+heartbeatTimer.unref?.()
 console.log(JSON.stringify({ event: 'worker_started', workerId, concurrency }))
 await Promise.all(Array.from({ length: concurrency }, () => workerLoop()))
+clearInterval(heartbeatTimer)

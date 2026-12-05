@@ -129,7 +129,7 @@ assert.equal(await checkoutRouter.handle(
 ), true)
 assert.deepEqual(checkoutStatus, {
   statusCode: 200,
-  body: { enabled: true, paymentMethod: 'pix', databaseReady: true },
+  body: { enabled: true, paymentMethod: 'pix', databaseReady: true, videoFulfillmentReady: false },
 })
 
 const unavailableDatabaseRouter = createCheckoutRouter({
@@ -148,7 +148,7 @@ assert.equal(await unavailableDatabaseRouter.handle(
 ), true)
 assert.deepEqual(unavailableDatabaseStatus, {
   statusCode: 200,
-  body: { enabled: false, paymentMethod: 'pix', databaseReady: false },
+  body: { enabled: false, paymentMethod: 'pix', databaseReady: false, videoFulfillmentReady: false },
 })
 
 let checkoutRequestBody
@@ -163,9 +163,16 @@ const checkoutHandler = createCheckoutRouter({
   env: checkoutEnv,
   getDatabase: () => ({
     from: (table) => {
+      if (table === 'app_settings') {
+        return { select: () => ({ eq() { return this }, maybeSingle: async () => ({ data: { setting_key: 'render_worker_heartbeat' }, error: null }) }) }
+      }
       assert.equal(table, 'store_orders')
       return {
-        select: () => ({ eq() { return this }, maybeSingle: async () => ({ data: null, error: null }) }),
+        select: () => ({
+          eq() { return this },
+          limit: async () => ({ data: [], error: null }),
+          maybeSingle: async () => ({ data: null, error: null }),
+        }),
         insert: (order) => {
           insertedCheckoutOrders.push(order)
           fakeOrderNumber += 1

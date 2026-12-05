@@ -144,6 +144,97 @@ export function createMediaService(env = process.env) {
     }
   }
 
+  function createSignedUpload({ category, orderId, templateId, version, sceneId }) {
+    configure()
+    if (!Object.hasOwn(categoryTypes, category)) throw new Error('Unsupported media category.')
+    const folder = logicalFolder(category, orderId, templateId, version)
+    const type = categoryTypes[category][0]
+    const resourceType = type === 'audio' ? 'video' : type
+    const deliveryType = publicCategories.has(category) ? 'upload' : 'authenticated'
+    const timestamp = Math.floor(Date.now() / 1000)
+    const uploadId = randomUUID()
+    const publicId = folderMode === 'fixed' ? `${folder}/${uploadId}` : uploadId
+    const contextValues = { category, orderId, templateId, version, sceneId }
+    const context = Object.entries(contextValues).filter(([, value]) => value !== null && value !== undefined)
+      .map(([key, value]) => `${key}=${value}`).join('|')
+    const params = {
+      public_id: uploadId,
+      timestamp,
+      type: deliveryType,
+      context,
+      overwrite: false,
+      unique_filename: false,
+      use_filename: false,
+      ...(folderMode === 'fixed' ? { folder } : { asset_folder: folder }),
+    }
+    return {
+      cloudName,
+      apiKey,
+      resourceType,
+      deliveryType,
+      timestamp,
+      publicId,
+      params,
+      signature: cloudinary.utils.api_sign_request(params, apiSecret),
+    }
+  }
+
+  async function inspectSignedUpload({ publicId, category, orderId, templateId, version, sceneId, metadata = {} }) {
+    configure()
+    if (!Object.hasOwn(categoryTypes, category)) throw new Error('Unsupported media category.')
+    const type = categoryTypes[category][0]
+    const resourceType = type === 'audio' ? 'video' : type
+    const deliveryType = publicCategories.has(category) ? 'upload' : 'authenticated'
+    const result = await cloudinary.api.resource(publicId, {
+      resource_type: resourceType,
+      type: deliveryType,
+      context: true,
+    })
+    const folder = logicalFolder(category, orderId, templateId, version)
+    const expectedAssetFolder = folderMode === 'dynamic' ? folder : undefined
+    const customContext = result.context?.custom ?? result.context
+    const expectedContext = { category, orderId, templateId, version, sceneId }
+    const contextMatches = Object.entries(expectedContext).every(([key, value]) =>
+      value === null || value === undefined || String(customContext?.[key] ?? '') === String(value))
+    if (result.public_id !== publicId || result.resource_type !== resourceType || result.type !== deliveryType
+        || !contextMatches
+        || (expectedAssetFolder && result.asset_folder && result.asset_folder !== expectedAssetFolder)
+        || (folderMode === 'fixed' && !result.public_id.startsWith(`${folder}/`))) {
+      throw new Error('Uploaded media does not match its signed upload.')
+    }
+    const format = String(result.format ?? '').toLowerCase()
+    const supportedFormats = type === 'video' ? ['mp4', 'mov', 'webm']
+      : type === 'audio' ? ['mp3', 'm4a', 'wav', 'ogg'] : ['jpg', 'jpeg', 'png', 'webp']
+    if (!supportedFormats.includes(format)) throw new Error('Uploaded media format is not supported.')
+    const maxBytes = Number(env.MEDIA_MAX_UPLOAD_BYTES ?? 262144000)
+    const maxDuration = Number(env.MEDIA_MAX_DURATION_SECONDS ?? 600)
+    const maxPixels = Number(env.MEDIA_MAX_PIXELS ?? 40000000)
+    const pixelCount = Number(result.width ?? 0) * Number(result.height ?? 0)
+    if (!Number.isSafeInteger(Number(result.bytes)) || result.bytes > maxBytes
+        || (result.duration && result.duration > maxDuration) || pixelCount > maxPixels) {
+      throw new Error('Media dimensions, duration or size exceed configured limits.')
+    }
+    return {
+      assetId: result.asset_id,
+      publicId: result.public_id,
+      resourceType: result.resource_type,
+      deliveryType: result.type,
+      accessLevel: publicCategories.has(category) ? 'public' : 'private',
+      format,
+      sizeBytes: result.bytes,
+      width: result.width ?? null,
+      height: result.height ?? null,
+      durationSeconds: result.duration ?? null,
+      version: result.version,
+      category,
+      orderId: orderId ?? null,
+      templateId: templateId ?? null,
+      expiresAt: null,
+      metadata: { ...metadata, source: 'signed_browser_upload' },
+      publicUrl: publicCategories.has(category) ? result.secure_url : null,
+    }
+  }
+
   async function getMetadata(asset) {
     configure()
     return cloudinary.api.resource(asset.publicId, {
@@ -190,6 +281,8 @@ export function createMediaService(env = process.env) {
 
   return {
     uploadFile,
+    createSignedUpload,
+    inspectSignedUpload,
     getMetadata,
     createTemporaryUrl,
     createPublicUrl,

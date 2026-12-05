@@ -1,4 +1,4 @@
-const PLACEHOLDERS = new Set(['nome', 'idade', 'mensagem', 'conquista', 'presente', 'cidade'])
+const PLACEHOLDERS = new Set(['nome', 'idade', 'mensagem', 'conquista', 'presente', 'cidade', 'interesse'])
 
 function removeControlCharacters(value) {
   return [...value].filter((character) => {
